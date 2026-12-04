@@ -1,3 +1,91 @@
+# fm1-appstore: SloppyLoops, the WiFi app store for the FM-1
+
+This is the SloppyLoops picker: a WiFi firmware store that runs on the M-VAVE **FM-1** itself. Browse firmwares with
+their screenshots and credits, install one over WiFi, swap between them with **PLAY** at power-on. It is a fork of
+Julius Vitkauskas' [m-apps](https://github.com/jvitkauskas/m-apps) (MIT, with MPL-2.0 and Apache-2.0 parts); the
+store is `apps/sloppy`, built on m-apps' WiFi app (radio, WPA2, DHCP), the kit, and the
+[SloppyLoops bootloader](https://github.com/sloppyloops/fm1-bootloader), which keeps it in one of two checked flash
+slots and falls back to the previous copy if an update doesn't come up.
+
+What is in here:
+
+| Path | What |
+|---|---|
+| `apps/sloppy/` | the picker: WiFi join + setup screens (password on the piano keys, `kit/textentry.rs`), HTTP over smoltcp, the signed catalog, home carousel, search, install, self-update with staged rollout, settings, "Remove SloppyLoops" |
+| `apps/sloppy/sig.rs`, `catalog_key.bin` | catalog signature check (Ed25519): the SloppyLoops **public** keys only |
+| `tools/sloppy_catalog.py` | builds and signs a device catalog from FM-1 update packages (`.fwsc`), given your own key file |
+| `tools/sloppy_cfg.py`, `sloppy_sfx.py`, `sloppy_wifi_usb.py`, `sloppy_serve.py`, ... | settings record, the self-extracting app, WiFi setup over USB MIDI (host side), a local catalog server |
+| `docs/CATALOG.md` | the catalog format and signature verification |
+| `docs/WEB-INSTALLER.md` | how the web installer (sloppyloops.io/get) talks to the unit over Web MIDI |
+| `docs/WIFI-TXT.md` | the WiFi settings file |
+
+The picker the installer sends (`sloppy-sfx.app`) is the release build of this repository: see [RELEASES.md](RELEASES.md).
+
+**Privacy:** the picker sends one plain GET per event (start, install, install-fail, clean) to the catalog's host with
+bucketed values only: no id of the unit, the network or its owner ([docs/WEB-INSTALLER.md](docs/WEB-INSTALLER.md)
+section 5). Your WiFi password stays on the unit.
+
+## Install
+
+[sloppyloops.io/get](https://sloppyloops.io/get) in Chrome or Edge, FM-1 on USB: the page saves a backup, installs the
+bootloader and this picker, and sets up WiFi with you. Then hold **PLAY** while switching the FM-1 on.
+
+## Build and test
+
+Toolchains as upstream ([Build](#build) below): pi32v2 LLVM `pi32v2-23.1.6-2`, pi32v2 Rust `pi32v2-1.100.0-1`, host
+cargo/rustc, Python 3 (with `cryptography` for the catalog tool and its tests).
+
+```sh
+git clone --recurse-submodules https://github.com/sloppyloops/fm1-appstore
+cd fm1-appstore
+make TOOLCHAIN=/path/to/pi32v2-llvm PI32V2_RUST=/path/to/pi32v2-rust            # all apps, build/fm1/sloppy.app among them
+make TOOLCHAIN=... PI32V2_RUST=... SLOPPY_RELEASE=1 build/fm1/sloppy-sfx.app   # the release picker (production keys only)
+make test
+```
+
+The crates the picker uses are vendored (`apps/sloppy/deps/vendor`), so the build is offline. A development build
+(without `SLOPPY_RELEASE=1`) also accepts catalogs signed with the development key `apps/sloppy/catalog_key.bin`:
+to run your own catalog, put your own public key there (`tools/sloppy_catalog.py --new-key my.seed`, then `--public my.seed apps/sloppy/catalog_key.bin`),
+build, and sign with `tools/sloppy_catalog.py --key my.seed` ([docs/CATALOG.md](docs/CATALOG.md)).
+
+## Recovery: getting out of trouble
+
+Nothing here needs a computer program from us; the bootloader's own menu and M-VAVE's tools always work.
+
+| You want | Do this |
+|---|---|
+| **A backup first** | The installer at [sloppyloops.io/get](https://sloppyloops.io/get) offers "save a copy first": the whole 1 MiB flash (boot area included) goes to a file on your computer, read over USB MIDI, nothing uploaded. Keep it: it is the only way back to *your* unit's stock bootloader without M-VAVE's updater. |
+| **Start your firmware, skip SloppyLoops** | Hold any key other than PLAY, HOME or REC while switching on: the firmware starts at once. |
+| **Open SloppyLoops (the app store)** | Hold **PLAY** while switching on (or press it while the splash shows). |
+| **The bootloader's menu** | Hold **HOME** about a second while switching on. The menu has MIDI MODE, DOWNLOAD MODE, SLOPPYLOOPS and BOOT APP. With no SloppyLoops kept on the unit, the bootloader behaves exactly like m-bootloader: hold **PLAY** for the menu. |
+| **Reinstall a firmware from a browser** | Menu → **MIDI MODE**, then any FM-1 web installer that talks to m-bootloader's MIDI mode (sloppyloops.io/get, SLOOP's, Felucca's, ...). |
+| **ROM download mode (M-Flasher)** | Hold **REC** about a second while switching on. The unit shows up as the chip's USB download device; [M-Flasher](https://github.com/jvitkauskas/m-flasher) can read, write and restore the whole flash from there, including your backup. This is in the chip's ROM: no flash contents can break it. |
+| **Remove SloppyLoops, keep the bootloader** | Hold PLAY while switching on, press **GLO** (Settings), choose *Remove SloppyLoops*, hold PLAY. The picker's copies are erased and the unit restarts into its firmware. GLO also works on the WiFi problem screens. |
+| **Back to M-VAVE's bootloader, with your backup** | On sloppyloops.io/get, *Remove SloppyLoops → Back to the M-VAVE bootloader*, pick your backup file: the restore writer puts your unit's own first 16 KiB back and erases SloppyLoops ([protocol](https://github.com/sloppyloops/fm1-appstore/blob/main/docs/WEB-INSTALLER.md), section 8). Or write the backup back with M-Flasher from download mode. |
+| **Back to stock, no backup** | Run M-VAVE's official FM-1 updater (M-VAVE's website): an official update puts M-VAVE's firmware **and** its bootloader back. We never ship M-VAVE's or JieLi's bootloader. |
+
+The bootloader checks every firmware before it starts it, and a picker update that doesn't come up falls back to the
+previous copy by itself ([docs/BOOT-V2.md](https://github.com/sloppyloops/fm1-bootloader/blob/main/docs/BOOT-V2.md)).
+The one window that can leave a unit needing download mode is a power cut *while the bootloader itself is written*
+(about 5 seconds, once, at install): REC download mode + M-Flasher recovers it.
+
+**SMK-37 Pro / Elite:** same chip (JieLi AC791N). The bootloader builds and its tests run for the SMK-37, but the
+SloppyLoops parts (splash, picker slots, app store) are FM-1 only and **nothing SloppyLoops-specific has been tested
+on an SMK-37**. The SMK-37 build starts exactly as upstream m-bootloader.
+
+## Licence and credits
+
+Our code (`apps/sloppy`, `tools/sloppy_*`, the tests) is MIT, as upstream: [LICENSE](LICENSE). Files marked
+`SPDX-License-Identifier: MPL-2.0` (m-apps' WiFi app in `apps/wifi`, and `kit/audio.rs`, `kit/keys.rs`,
+`kit/encoders.rs`, `kit/leds.rs`, `kit/master.rs`, `kit/textentry.rs`) stay MPL-2.0, with their source here; MPL text in
+[LICENSES/MPL-2.0.txt](LICENSES/MPL-2.0.txt). Vendored crates keep their own licences. Credits and the full list:
+[NOTICE-SLOPPYLOOPS.md](NOTICE-SLOPPYLOOPS.md) and `apps/sloppy/NOTICE.TXT` (shipped inside the app). This is not an
+M-VAVE product.
+
+---
+
+*The rest of this file is upstream m-apps' README, with the fork's notes on the WiFi app.*
+
 # m-apps
 
 Programs that run from RAM on the M-VAVE FM-1 and SMK-37, without changing the firmware in flash. This repo is the kit for building them, and the apps, all in Rust.
@@ -292,6 +380,7 @@ MIT, as m-bootloader is. See [LICENSE](LICENSE). Some parts have their own licen
 - `kit/audio.rs` is MPL-2.0, adapted from [felucca-bsp](https://github.com/hugelton/felucca-bsp). MPL applies file by file, so changes to it stay MPL-2.0, and an app using them can have any licence.
 - `apps/mp3/minimp3.rs` is a port of [minimp3](https://github.com/lieff/minimp3) to Rust, CC0-1.0 as minimp3 is.
 - `kit/keys.rs` is MPL-2.0, from felucca-bsp's key tables (`boards/fm1/fm1_input.h` and `boards/smk37/fm1_input.h`).
+- `kit/leds.rs` (the FM-1's button and key LEDs, driven from the key scan) and `kit/master.rs` (the MASTER pot by the SARADC) are MPL-2.0, adapted from felucca-bsp's `boards/fm1/fm1_input.h` and `boards/fm1/fm1_adc.h`.
 - `kit/textentry.rs` is MPL-2.0, adapted from Charles Vestal's [fm1-radio](https://github.com/charlesvestal/fm1-radio) password page.
 - `unbrick` is built from the `m-unbricker` submodule (MIT). It holds glyphs rendered from DejaVu Sans (Bitstream Vera licence and public domain), and its own list in `m-unbricker/THIRD-PARTY.md`.
 - `apps/wifi`'s radio and WiFi stack are from fm1-base and felucca-bsp: MPL-2.0, "GPL-3.0-only OR MPL-2.0" (taken here as MPL-2.0), and Apache-2.0 for three files from JieLi's SDK. `apps/wifi/net.rs` is MPL-2.0, as it follows fm1-base's `wifi_own.c`. `apps/wifi/bsp/README.md` lists them.

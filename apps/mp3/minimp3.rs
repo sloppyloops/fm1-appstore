@@ -92,7 +92,8 @@ fn hdr_test_padding(h: &Header) -> bool {
     h[2] & 0x2 != 0
 }
 fn hdr_test_mpeg1(h: &Header) -> bool {
-    h[1] & 0x8 != 0
+    // The picker's previews are MPEG-2 (22.05 kHz): its MPEG-1 code isn't built.
+    !MONO_ONLY && h[1] & 0x8 != 0
 }
 fn hdr_test_not_mpeg25(h: &Header) -> bool {
     h[1] & 0x10 != 0
@@ -203,7 +204,7 @@ fn grbuf_scf(both: &mut [f32; 2 * 576 + 40]) -> (&mut [f32; 2 * 576], &mut [f32;
     (grbuf, scf.first_chunk_mut().unwrap())
 }
 
-#[cfg_attr(target_arch = "pi32v2", optimize(speed))]
+#[cfg_attr(all(target_arch = "pi32v2", not(sloppy_audio)), optimize(speed))]
 fn get_bits(bs: &mut Bs, n: i32) -> u32 {
     let s = (bs.pos & 7) as u32;
     let mut shl = n + s as i32;
@@ -281,7 +282,7 @@ fn hdr_padding(h: &Header) -> i32 {
     if hdr_test_padding(h) { if hdr_is_layer_1(h) { 4 } else { 1 } } else { 0 }
 }
 
-#[cfg_attr(target_arch = "pi32v2", optimize(speed))]
+#[cfg_attr(all(target_arch = "pi32v2", not(sloppy_audio)), optimize(speed))]
 fn l3_read_side_info(bs: &mut Bs, gr_info: &mut [GrInfo; 4], hdr: &Header) -> i32 {
     #[rustfmt::skip]
     static G_SCF_LONG: [[u8; 23]; 8] = [
@@ -494,7 +495,7 @@ fn l3_read_side_info(bs: &mut Bs, gr_info: &mut [GrInfo; 4], hdr: &Header) -> i3
     main_data_begin
 }
 
-#[cfg_attr(target_arch = "pi32v2", optimize(speed))]
+#[cfg_attr(all(target_arch = "pi32v2", not(sloppy_audio)), optimize(speed))]
 fn l3_read_scalefactors(
     scf: &mut [u8; 40],
     ist_pos: &mut [u8; 39],
@@ -533,7 +534,7 @@ fn l3_read_scalefactors(
     scf[s_at + 2] = 0;
 }
 
-#[cfg_attr(target_arch = "pi32v2", optimize(speed))]
+#[cfg_attr(all(target_arch = "pi32v2", not(sloppy_audio)), optimize(speed))]
 fn l3_ldexp_q2(mut y: f32, mut exp_q2: i32) -> f32 {
     #[rustfmt::skip]
     static G_EXPFRAC: [f32; 4] = [9.31322575e-10, 7.83145814e-10, 6.58544508e-10, 5.53767716e-10];
@@ -548,7 +549,7 @@ fn l3_ldexp_q2(mut y: f32, mut exp_q2: i32) -> f32 {
     y
 }
 
-#[cfg_attr(target_arch = "pi32v2", optimize(speed))]
+#[cfg_attr(all(target_arch = "pi32v2", not(sloppy_audio)), optimize(speed))]
 fn l3_decode_scalefactors(
     hdr: &Header,
     ist_pos: &mut [u8; 39],
@@ -651,7 +652,7 @@ static G_POW43: [f32; 145] = [
     645.079578,
 ];
 
-#[cfg_attr(target_arch = "pi32v2", optimize(speed))]
+#[cfg_attr(all(target_arch = "pi32v2", not(sloppy_audio)), optimize(speed))]
 fn l3_pow_43(mut x: i32) -> f32 {
     let mut mult = 256;
 
@@ -669,7 +670,7 @@ fn l3_pow_43(mut x: i32) -> f32 {
     G_POW43[(16 + ((x + sign) >> 6)) as usize] * (1.0 + frac * ((4.0 / 3.0) + frac * (2.0 / 9.0))) * mult as f32
 }
 
-#[cfg_attr(target_arch = "pi32v2", optimize(speed))]
+#[cfg_attr(all(target_arch = "pi32v2", not(sloppy_audio)), optimize(speed))]
 fn l3_huffman(dst: &mut [f32], bs: &mut Bs, gr_info: &GrInfo, scf: &[f32; 40], layer3gr_limit: i32) {
     #[rustfmt::skip]
     static TABS: [i16; 2164] = [
@@ -1007,7 +1008,7 @@ fn l3_huffman(dst: &mut [f32], bs: &mut Bs, gr_info: &GrInfo, scf: &[f32; 40], l
 }
 
 /// The left channel's samples from `at` on, and the right's at 576 more.
-#[cfg_attr(target_arch = "pi32v2", optimize(speed))]
+#[cfg_attr(all(target_arch = "pi32v2", not(sloppy_audio)), optimize(speed))]
 fn l3_midside_stereo(grbuf: &mut [f32; 1152], at: usize, n: usize) {
     let (left, right) = grbuf.split_at_mut(576);
     for (l, r) in left[at..at + n].iter_mut().zip(&mut right[at..at + n]) {
@@ -1018,7 +1019,7 @@ fn l3_midside_stereo(grbuf: &mut [f32; 1152], at: usize, n: usize) {
     }
 }
 
-#[cfg_attr(target_arch = "pi32v2", optimize(speed))]
+#[cfg_attr(all(target_arch = "pi32v2", not(sloppy_audio)), optimize(speed))]
 fn l3_intensity_stereo_band(grbuf: &mut [f32; 1152], at: usize, n: usize, kl: f32, kr: f32) {
     let (left, right) = grbuf.split_at_mut(576);
     for (l, r) in left[at..at + n].iter_mut().zip(&mut right[at..at + n]) {
@@ -1027,7 +1028,7 @@ fn l3_intensity_stereo_band(grbuf: &mut [f32; 1152], at: usize, n: usize, kl: f3
     }
 }
 
-#[cfg_attr(target_arch = "pi32v2", optimize(speed))]
+#[cfg_attr(all(target_arch = "pi32v2", not(sloppy_audio)), optimize(speed))]
 fn l3_stereo_top_band(right: &[f32], sfb: &[u8], nbands: usize, max_band: &mut [i32; 3]) {
     *max_band = [-1; 3];
 
@@ -1046,7 +1047,7 @@ fn l3_stereo_top_band(right: &[f32], sfb: &[u8], nbands: usize, max_band: &mut [
     }
 }
 
-#[cfg_attr(target_arch = "pi32v2", optimize(speed))]
+#[cfg_attr(all(target_arch = "pi32v2", not(sloppy_audio)), optimize(speed))]
 fn l3_stereo_process(
     grbuf: &mut [f32; 1152],
     ist_pos: &[u8; 39],
@@ -1084,7 +1085,7 @@ fn l3_stereo_process(
 }
 
 /// gr is the granule's side info for both channels, the left's first.
-#[cfg_attr(target_arch = "pi32v2", optimize(speed))]
+#[cfg_attr(all(target_arch = "pi32v2", not(sloppy_audio)), optimize(speed))]
 fn l3_intensity_stereo(grbuf: &mut [f32; 1152], ist_pos: &mut [u8; 39], gr: &[GrInfo], hdr: &Header) {
     let mut max_band = [0i32; 3];
     let n_sfb = usize::from(gr[0].n_long_sfb) + usize::from(gr[0].n_short_sfb);
@@ -1103,7 +1104,7 @@ fn l3_intensity_stereo(grbuf: &mut [f32; 1152], ist_pos: &mut [u8; 39], gr: &[Gr
     l3_stereo_process(grbuf, ist_pos, gr[0].sfbtab, hdr, &max_band, u32::from(gr[1].scalefac_compress & 1));
 }
 
-#[cfg_attr(target_arch = "pi32v2", optimize(speed))]
+#[cfg_attr(all(target_arch = "pi32v2", not(sloppy_audio)), optimize(speed))]
 fn l3_reorder(grbuf: &mut [f32], scratch: &mut [f32], sfb: &[u8]) {
     let (mut src, mut dst, mut s) = (0, 0, 0);
 
@@ -1125,7 +1126,7 @@ fn l3_reorder(grbuf: &mut [f32], scratch: &mut [f32], sfb: &[u8]) {
     grbuf[..dst].copy_from_slice(&scratch[..dst]);
 }
 
-#[cfg_attr(target_arch = "pi32v2", optimize(speed))]
+#[cfg_attr(all(target_arch = "pi32v2", not(sloppy_audio)), optimize(speed))]
 fn l3_antialias(grbuf: &mut [f32], nbands: i32) {
     #[rustfmt::skip]
     static G_AA: [[f32; 8]; 2] = [
@@ -1145,7 +1146,7 @@ fn l3_antialias(grbuf: &mut [f32], nbands: i32) {
     }
 }
 
-#[cfg_attr(target_arch = "pi32v2", optimize(speed))]
+#[cfg_attr(all(target_arch = "pi32v2", not(sloppy_audio)), optimize(speed))]
 fn l3_dct3_9(y: &mut [f32; 9]) {
     let (mut s0, mut s1, mut s2, mut s3, mut s4, mut s5, mut s6, mut s7, mut s8, mut t0, mut t2, mut t4);
 
@@ -1192,7 +1193,7 @@ fn l3_dct3_9(y: &mut [f32; 9]) {
     y[8] = s4 + s7;
 }
 
-#[cfg_attr(target_arch = "pi32v2", optimize(speed))]
+#[cfg_attr(all(target_arch = "pi32v2", not(sloppy_audio)), optimize(speed))]
 fn l3_imdct36(grbuf: &mut [f32], overlap: &mut [f32], window: &[f32; 18], nbands: usize) {
     #[rustfmt::skip]
     static G_TWID9: [f32; 18] = [
@@ -1229,14 +1230,14 @@ fn l3_imdct36(grbuf: &mut [f32], overlap: &mut [f32], window: &[f32; 18], nbands
     }
 }
 
-#[cfg_attr(target_arch = "pi32v2", optimize(speed))]
+#[cfg_attr(all(target_arch = "pi32v2", not(sloppy_audio)), optimize(speed))]
 fn l3_idct3(x0: f32, x1: f32, x2: f32) -> [f32; 3] {
     let m1 = x1 * 0.86602540;
     let a1 = x0 - x2 * 0.5;
     [a1 + m1, x0 + x2, a1 - m1]
 }
 
-#[cfg_attr(target_arch = "pi32v2", optimize(speed))]
+#[cfg_attr(all(target_arch = "pi32v2", not(sloppy_audio)), optimize(speed))]
 fn l3_imdct12(x: &[f32], dst: &mut [f32], overlap: &mut [f32]) {
     #[rustfmt::skip]
     static G_TWID3: [f32; 6] = [0.79335334, 0.92387953, 0.99144486, 0.60876143, 0.38268343, 0.13052619];
@@ -1254,7 +1255,7 @@ fn l3_imdct12(x: &[f32], dst: &mut [f32], overlap: &mut [f32]) {
     }
 }
 
-#[cfg_attr(target_arch = "pi32v2", optimize(speed))]
+#[cfg_attr(all(target_arch = "pi32v2", not(sloppy_audio)), optimize(speed))]
 fn l3_imdct_short(grbuf: &mut [f32], overlap: &mut [f32], nbands: usize) {
     for (grbuf, overlap) in grbuf.chunks_exact_mut(18).zip(overlap.chunks_exact_mut(9)).take(nbands) {
         let mut tmp = [0.0f32; 18];
@@ -1268,7 +1269,7 @@ fn l3_imdct_short(grbuf: &mut [f32], overlap: &mut [f32], nbands: usize) {
 }
 
 /// Every other band from the second, 16 of them, the last ending at the granule's end.
-#[cfg_attr(target_arch = "pi32v2", optimize(speed))]
+#[cfg_attr(all(target_arch = "pi32v2", not(sloppy_audio)), optimize(speed))]
 fn l3_change_sign(grbuf: &mut [f32]) {
     for b in 0..16 {
         let band = &mut grbuf[18 + 36 * b..36 + 36 * b];
@@ -1278,7 +1279,7 @@ fn l3_change_sign(grbuf: &mut [f32]) {
     }
 }
 
-#[cfg_attr(target_arch = "pi32v2", optimize(speed))]
+#[cfg_attr(all(target_arch = "pi32v2", not(sloppy_audio)), optimize(speed))]
 fn l3_imdct_gr(grbuf: &mut [f32], overlap: &mut [f32; 288], block_type: u8, n_long_bands: usize) {
     #[rustfmt::skip]
     static G_MDCT_WINDOW: [[f32; 18]; 2] = [
@@ -1305,7 +1306,7 @@ fn l3_imdct_gr(grbuf: &mut [f32], overlap: &mut [f32; 288], block_type: u8, n_lo
     }
 }
 
-#[cfg_attr(target_arch = "pi32v2", optimize(speed))]
+#[cfg_attr(all(target_arch = "pi32v2", not(sloppy_audio)), optimize(speed))]
 fn l3_save_reservoir(h: &mut Mp3Dec, bs: &Bs) {
     let mut pos = (bs.pos + 7) / 8;
     let mut remains = bs.limit / 8 - pos;
@@ -1322,7 +1323,7 @@ fn l3_save_reservoir(h: &mut Mp3Dec, bs: &Bs) {
 
 /// Puts what the frame needs of the reservoir in front of its own main data. Returns whether the reservoir had it
 /// all, and how many bytes there are.
-#[cfg_attr(target_arch = "pi32v2", optimize(speed))]
+#[cfg_attr(all(target_arch = "pi32v2", not(sloppy_audio)), optimize(speed))]
 fn l3_restore_reservoir(h: &Mp3Dec, bs: &Bs, maindata: &mut [u8], main_data_begin: i32) -> (bool, i32) {
     let frame_bytes = (bs.limit - bs.pos) / 8;
     let bytes_have = h.reserv.min(main_data_begin);
@@ -1335,7 +1336,7 @@ fn l3_restore_reservoir(h: &Mp3Dec, bs: &Bs, maindata: &mut [u8], main_data_begi
 }
 
 /// gr_info is the granule's side info, a channel's at a time.
-#[cfg_attr(target_arch = "pi32v2", optimize(speed))]
+#[cfg_attr(all(target_arch = "pi32v2", not(sloppy_audio)), optimize(speed))]
 fn l3_decode(h: &mut Mp3Dec, s: &mut Scratch, bs: &mut Bs, gr_info: &[GrInfo], nch: usize) {
     for ch in 0..nch {
         let layer3gr_limit = bs.pos + i32::from(gr_info[ch].part_23_length);
@@ -1344,7 +1345,8 @@ fn l3_decode(h: &mut Mp3Dec, s: &mut Scratch, bs: &mut Bs, gr_info: &[GrInfo], n
         l3_huffman(&mut grbuf[576 * ch..576 * ch + 576], bs, &gr_info[ch], scf, layer3gr_limit);
     }
 
-    if hdr_test_i_stereo(&h.header) {
+    if MONO_ONLY {
+    } else if hdr_test_i_stereo(&h.header) {
         l3_intensity_stereo(grbuf_scf(&mut s.grbuf_scf).0, &mut s.ist_pos[1], gr_info, &h.header);
     } else if hdr_is_ms_stereo(&h.header) {
         l3_midside_stereo(grbuf_scf(&mut s.grbuf_scf).0, 0, 576);
@@ -1368,7 +1370,7 @@ fn l3_decode(h: &mut Mp3Dec, s: &mut Scratch, bs: &mut Bs, gr_info: &[GrInfo], n
     }
 }
 
-#[cfg_attr(target_arch = "pi32v2", optimize(speed))]
+#[cfg_attr(all(target_arch = "pi32v2", not(sloppy_audio)), optimize(speed))]
 fn mp3d_dct_ii(grbuf: &mut [f32], n: usize) {
     #[rustfmt::skip]
     static G_SEC: [f32; 24] = [
@@ -1442,7 +1444,7 @@ fn mp3d_dct_ii(grbuf: &mut [f32], n: usize) {
     }
 }
 
-#[cfg_attr(target_arch = "pi32v2", optimize(speed))]
+#[cfg_attr(all(target_arch = "pi32v2", not(sloppy_audio)), optimize(speed))]
 fn mp3d_scale_pcm(sample: f32) -> i16 {
     if sample >= 32766.5 {
         return 32767;
@@ -1456,7 +1458,7 @@ fn mp3d_scale_pcm(sample: f32) -> i16 {
 }
 
 /// Two samples, from z at lins[at..], to pcm[out] and 16 frames on.
-#[cfg_attr(target_arch = "pi32v2", optimize(speed))]
+#[cfg_attr(all(target_arch = "pi32v2", not(sloppy_audio)), optimize(speed))]
 fn mp3d_synth_pair(pcm: &mut [i16], out: usize, nch: usize, lins: &[f32], at: usize) {
     let z = &lins[at..];
     let mut a;
@@ -1483,7 +1485,7 @@ fn mp3d_synth_pair(pcm: &mut [i16], out: usize, nch: usize, lins: &[f32], at: us
 }
 
 /// Two bands, from grbuf[xl..] (and the right channel's 576 on), to pcm[dstl..], through lins[l..].
-#[cfg_attr(target_arch = "pi32v2", optimize(speed))]
+#[cfg_attr(all(target_arch = "pi32v2", not(sloppy_audio)), optimize(speed))]
 fn mp3d_synth(grbuf: &[f32], xl: usize, pcm: &mut [i16], dstl: usize, nch: usize, lins: &mut [f32], l: usize) {
     #[rustfmt::skip]
     static G_WIN: [f32; 240] = [
@@ -1572,7 +1574,7 @@ fn mp3d_synth(grbuf: &[f32], xl: usize, pcm: &mut [i16], dstl: usize, nch: usize
     }
 }
 
-#[cfg_attr(target_arch = "pi32v2", optimize(speed))]
+#[cfg_attr(all(target_arch = "pi32v2", not(sloppy_audio)), optimize(speed))]
 fn mp3d_synth_granule(
     qmf_state: &mut [f32; 15 * 2 * 32],
     grbuf: &mut [f32; 1152],
@@ -1653,18 +1655,54 @@ fn mp3d_find_frame(mp3: &[u8], free_format_bytes: &mut i32, ptr_frame_bytes: &mu
     mp3_bytes
 }
 
+/// Built into the picker (sloppy's audio preview): mono, MPEG-2 only (catalog-build makes its previews so), and
+/// built for size (its 22.05 kHz mono is a quarter of the mp3 app's 44.1 kHz stereo).
+const MONO_ONLY: bool = cfg!(sloppy_audio);
+
 pub fn mp3dec_init(dec: &mut Mp3Dec) {
     dec.header[0] = 0;
 }
 
+/// What decoding a frame needs only while it decodes (~16 KB): the scratch and the main data, which C's minimp3 has on
+/// the stack. [`mp3dec_decode_frame`] makes one on the stack too; [`mp3dec_decode_frame_in`] takes the caller's, so it
+/// can be decoded where the stack has no room for it (the picker's preview, pumped from inside the network's poll).
+pub struct Work {
+    scratch: Scratch,
+    maindata: [u8; MAX_BITRESERVOIR_BYTES as usize + MAX_L3_FRAME_PAYLOAD_BYTES],
+}
+
+impl Work {
+    pub const fn new() -> Work {
+        Work {
+            scratch: Scratch { grbuf_scf: [0.0; 2 * 576 + 40], syn: [0.0; (18 + 15) * 2 * 32], ist_pos: [[0; 39]; 2] },
+            maindata: [0; MAX_BITRESERVOIR_BYTES as usize + MAX_L3_FRAME_PAYLOAD_BYTES],
+        }
+    }
+}
+
 /// Finds the next frame in mp3 and decodes it into pcm, if pcm is given: returns how many samples it made for each
 /// channel, 0 if it made none. With no frame found, it only sets `info.frame_bytes`, to the bytes it skipped.
-#[cfg_attr(target_arch = "pi32v2", optimize(speed))]
+#[cfg_attr(all(target_arch = "pi32v2", not(sloppy_audio)), optimize(speed))]
 pub fn mp3dec_decode_frame(
     dec: &mut Mp3Dec,
     mp3: &[u8],
     pcm: Option<&mut [i16; MAX_SAMPLES_PER_FRAME]>,
     info: &mut FrameInfo,
+) -> i32 {
+    let mut work = Work::new();
+    mp3dec_decode_frame_in(dec, mp3, pcm, info, &mut work)
+}
+
+/// [`mp3dec_decode_frame`] with the caller's [`Work`] instead of the stack's: the same samples, as each frame clears
+/// what it uses of it first, as a new one on the stack is clear.
+#[cfg_attr(all(target_arch = "pi32v2", not(sloppy_audio)), optimize(speed))]
+#[cfg_attr(not(sloppy_audio), inline(always))]
+pub fn mp3dec_decode_frame_in(
+    dec: &mut Mp3Dec,
+    mp3: &[u8],
+    pcm: Option<&mut [i16; MAX_SAMPLES_PER_FRAME]>,
+    info: &mut FrameInfo,
+    work: &mut Work,
 ) -> i32 {
     let mp3_bytes = mp3.len() as i32;
     let mut i = 0;
@@ -1688,6 +1726,12 @@ pub fn mp3dec_decode_frame(
     }
 
     let hdr = at(mp3, i);
+    // The picker's previews are mono (catalog-build makes them so): a stereo frame is skipped, and the stereo code
+    // isn't built into it.
+    if MONO_ONLY && !hdr_is_mono(hdr) {
+        info.frame_bytes = i + frame_size;
+        return 0;
+    }
     dec.header = *hdr;
     info.frame_bytes = i + frame_size;
     info.frame_offset = i;
@@ -1715,16 +1759,18 @@ pub fn mp3dec_decode_frame(
             mp3dec_init(dec);
             return 0;
         }
-        let mut maindata = [0u8; MAX_BITRESERVOIR_BYTES as usize + MAX_L3_FRAME_PAYLOAD_BYTES];
-        let (success, bytes) = l3_restore_reservoir(dec, &bs_frame, &mut maindata, main_data_begin);
-        let mut bs = Bs::new(&maindata, bytes);
+        let Work { scratch, maindata } = work;
+        maindata.fill(0);
+        let (success, bytes) = l3_restore_reservoir(dec, &bs_frame, maindata, main_data_begin);
+        let mut bs = Bs::new(maindata, bytes);
         if success {
-            let nch = info.channels as usize;
-            let mut scratch =
-                Scratch { grbuf_scf: [0.0; 2 * 576 + 40], syn: [0.0; (18 + 15) * 2 * 32], ist_pos: [[0; 39]; 2] };
+            let nch = if MONO_ONLY { 1 } else { info.channels as usize };
+            scratch.grbuf_scf.fill(0.0);
+            scratch.syn.fill(0.0);
+            scratch.ist_pos = [[0; 39]; 2];
             for igr in 0..if hdr_test_mpeg1(hdr) { 2 } else { 1 } {
                 grbuf_scf(&mut scratch.grbuf_scf).0.fill(0.0);
-                l3_decode(dec, &mut scratch, &mut bs, &gr_info[igr * nch..], nch);
+                l3_decode(dec, scratch, &mut bs, &gr_info[igr * nch..], nch);
                 let out = &mut pcm[576 * nch * igr..];
                 let grbuf = grbuf_scf(&mut scratch.grbuf_scf).0;
                 mp3d_synth_granule(&mut dec.qmf_state, grbuf, 18, nch, out, &mut scratch.syn);

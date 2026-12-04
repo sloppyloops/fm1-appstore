@@ -85,6 +85,31 @@ pub fn beacon(m: &[u8], heard_on: u32) -> Option<Heard<'_>> {
     Some(h)
 }
 
+/// What refused a join (refusal()): an authentication or association answer that isn't success (its status), or a
+/// deauthentication or disassociation (its reason).
+pub const REFUSED_AUTH: u8 = 1;
+pub const REFUSED_ASSOC: u8 = 2;
+pub const REFUSED_DEAUTH: u8 = 3;
+pub const REFUSED_DISASSOC: u8 = 4;
+
+/// m as a refusal from the access point `ap` to the station `me`: (REFUSED_*, the status or reason code), or None for
+/// any other frame (a success, someone else's, too short). Added by m-apps' sloppy fork: the reason a join failed.
+pub fn refusal(m: &[u8], me: &[u8], ap: &[u8]) -> Option<(u8, u16)> {
+    if m.len() < 26 || m[4..10] != *me || m[10..16] != *ap {
+        return None;
+    }
+    let (kind, at) = match m[0] {
+        0xB0 => (REFUSED_AUTH, 28),
+        0x10 | 0x30 => (REFUSED_ASSOC, 26),
+        0xC0 => (REFUSED_DEAUTH, 24),
+        0xA0 => (REFUSED_DISASSOC, 24),
+        _ => return None,
+    };
+    let b = m.get(at..at + 2)?;
+    let code = u16::from(b[0]) | u16::from(b[1]) << 8;
+    (code != 0 || kind >= REFUSED_DEAUTH).then_some((kind, code))
+}
+
 /// A name of zeros, as a hidden network sends.
 pub fn hidden(ssid: &[u8]) -> bool {
     ssid.iter().all(|&c| c == 0)

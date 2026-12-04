@@ -63,7 +63,7 @@ fn main() {
         ap.ssid[..ssid.len()].copy_from_slice(ssid);
         (ap.rssi, ap.channel, ap.security) = (rssi, channel, security);
     }
-    let ok = Joined { rssi: -46, channel: 1, ip: 0xc0a8_01b5, gateway: 0xc0a8_0101, dns: 0xc0a8_0101, ms: 6230, step: STEPS };
+    let ok = Joined { rssi: -46, channel: 1, ip: 0xc0a8_01b5, gateway: 0xc0a8_0101, dns: 0xc0a8_0101, ms: 6230, step: STEPS, why: 0, refused: (0, 0) };
     let heard_only = Joined { rssi: -71, channel: 6, step: STEP_JOINING, ..Joined::default() };
     for board in 1..=2u32 {
         let mut shot = |c: &mut Canvas, what: &str| save(c, dir, &format!("{board}-{what}"), &mut saved);

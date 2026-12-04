@@ -57,6 +57,8 @@ def to_download_mode(flasher):
 def read_log(flasher, reader):
     with tempfile.TemporaryDirectory() as folder:
         out = Path(folder)/'log.bin'
+        # There first: M-Flasher under sudo then writes into a file of ours (and it stays readable).
+        out.write_bytes(b'')
         flasher.require('reading the log', 'run-ram', str(reader), '--addr', f'0x{READER_ADDRESS:08X}',
                         '--read', f'0x{ADDRESS:08X}:{SIZE}', '-o', str(out))
         return out.read_bytes()

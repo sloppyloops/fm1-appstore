@@ -1,0 +1,3 @@
+name=Sloppy
+about=Firmware over WiFi (prototype)
+version=0.1

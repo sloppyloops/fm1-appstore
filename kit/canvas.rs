@@ -159,6 +159,11 @@ impl Canvas {
         self.budget = bytes;
     }
 
+    /// The pixels marked to send (a rectangle marked twice counts twice), for a simulation's timing.
+    pub fn marked_pixels(&self) -> u32 {
+        self.dirty[..self.dirty_count].iter().map(|d| u32::from(d.w) * u32::from(d.h)).sum()
+    }
+
     /// Forgets what's marked, as when all of it is drawn again.
     pub fn forget(&mut self) {
         self.dirty_count = 0;

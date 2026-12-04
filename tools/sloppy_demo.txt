@@ -1,0 +1,25 @@
+# The picker's demo (tools/sloppy_demo.py): one command a line, model time in ms.
+#   power                  splash, joining the WiFi, the catalog, home
+#   wait MS                nothing pressed (on a firmware's page its preview starts after 1 s + its fetch)
+#   turn SELECT|PRESET N   the encoder N detents (negative: back), 220 ms apart; SELECT along, PRESET between pages
+#   press PLAY|REC|NEXT|PREV [N]
+#   type WORD              piano keys, 300 ms apart (search from home; "<" deletes)
+#   hold PLAY [X]          PLAY held a second on a firmware's page: installs, X times faster than the model
+#   speed X                everything after this X times faster (1: real)
+power
+wait 2500               # the welcome: two pages, any key goes on
+press PLAY
+wait 3000
+press PLAY
+wait 950               # under a second: no preview yet
+turn SELECT 3            # along Popular
+wait 900
+press PLAY               # a firmware's page: its preview plays
+wait 6000
+press REC
+wait 700                 # back home, under a second: the preview doesn't start again
+type drum
+wait 1500
+press PLAY               # DrumLab
+wait 3000
+hold PLAY 4              # the install, 4 x faster

@@ -1,0 +1,3 @@
+name=Key probe
+about=Shows and logs the encoders' contacts and detents for 30 s
+version=1.0

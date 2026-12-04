@@ -1,0 +1,27 @@
+# The carousel home, for screenshots and videos (tools/sloppy_demo.py tools/sloppy_carousel_demo.txt):
+# the welcome, Popular, a step along, New, Drums (and a step), Synths, a search, a firmware's page with its sound.
+power
+wait 2500                # the welcome: two pages, any key goes on
+press PLAY
+wait 2500
+press PLAY
+wait 5000                # joining, the catalog, then "Keep SloppyLoops?" (the simulated unit has no copy kept)
+press REC                # no: home
+wait 6000                # home: Popular, its thumbnails coming in
+turn SELECT 2            # along Popular
+wait 2500
+turn PRESET 1            # New
+wait 2500
+turn PRESET 1            # Drums
+wait 2500
+turn SELECT 1
+wait 2500
+turn PRESET 1            # Synths
+wait 2500
+type drum                # search by playing
+wait 2500
+press REC                # the query cleared
+type sloop
+wait 2500
+press PLAY               # its first: the firmware's page, its sound loading then playing
+wait 6000

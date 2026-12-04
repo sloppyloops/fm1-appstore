@@ -1,0 +1,35 @@
+Sloppy, a WiFi firmware picker for the FM-1 (prototype), built on m-apps
+(https://github.com/jvitkauskas/m-apps). This file was built from @SOURCE@
+
+Its own code (apps/sloppy: the seam between 802.11 and Ethernet, HTTP, the settings) is MIT.
+
+It uses the WiFi app's radio, WPA2 station and DHCP as they are in m-apps (apps/wifi), whose
+licences are those of apps/wifi/NOTICE.TXT: MPL-2.0 (some offered as "GPL-3.0-only OR MPL-2.0",
+taken under MPL-2.0) and Apache-2.0, whose text is below. apps/wifi/net.rs has four methods added
+for this app, which stay MPL-2.0. Their source is at the address above.
+    Copyright (C) 2026 Henri David (hdavid), Optimist
+    Copyright (C) 2026 Leo Kuroshita (@kurogedelic), Hügelton Instruments
+    Copyright (C) 2026 Charles Vestal
+    Copyright (c) 2024-2026 Zhuhai Jieli Technology Co., Ltd.
+    Copyright (c) 2026 Zhuhai Shengke / M-VAVE
+
+From crates.io (apps/sloppy/deps/vendor):
+- smoltcp 0.14.0 (https://github.com/smoltcp-rs/smoltcp), 0BSD, and managed 0.8.0, 0BSD:
+  Copyright (C) 2016 whitequark@whitequark.org and the smoltcp contributors.
+- heapless 0.9.4, hash32 0.3.1, cfg-if 1.0.5, stable_deref_trait 1.2.1 (MIT OR Apache-2.0),
+  bitflags 1.3.2 (MIT/Apache-2.0) and byteorder 1.5.1 (Unlicense OR MIT), each taken under MIT.
+- salty 0.3.0 (https://github.com/ycrypto/salty), Ed25519, Apache-2.0 OR MIT, taken under MIT,
+  with zeroize 1.9.2 (Apache-2.0 OR MIT, under MIT) and subtle 2.6.1 (BSD-3-Clause:
+  Copyright (c) 2016-2017 Isis Agora Lovecruft, Henry de Valence. All rights reserved.
+  Redistribution and use in source and binary forms, with or without modification, are permitted
+  provided that the BSD-3-Clause conditions are met; its full text is in the source,
+  apps/sloppy/deps/vendor/subtle-2.6.1/LICENSE).
+
+With the audio preview (every build): sound out by kit/audio.rs, MPL-2.0, adapted from felucca-bsp
+(Copyright (C) 2026 Leo Kuroshita (@kurogedelic), Hugelton Instruments; Kerem Kilic (Ellic Studio)), and MP3
+decoding by apps/mp3/minimp3.rs, a port of minimp3 (https://github.com/lieff/minimp3), CC0-1.0.
+The keys and encoders: kit/keys.rs, MPL-2.0, from felucca-bsp's key tables (Leo Kuroshita, Charles Vestal, Kerem
+Kilic), with the FM-1 encoders' table as fm1-native models it (MIT, Copyright (c) 2026 Joakim Eriksson).
+The button lights and the MASTER pot (the preview's volume): kit/leds.rs and kit/master.rs, MPL-2.0, adapted
+from felucca-bsp's boards/fm1/fm1_input.h and fm1_adc.h (Copyright (C) 2026 Leo Kuroshita (@kurogedelic),
+Hugelton Instruments; Charles Vestal).

@@ -58,4 +58,26 @@ pub struct Joined {
     pub ms: u32,
     /// The step it got to: where it stopped, if it failed.
     pub step: u8,
+    /// Why it failed (WHY_*), 0 if it didn't: for an app's own words (m-apps' sloppy fork).
+    pub why: u8,
+    /// What the network said when it refused, if it did: (frames::REFUSED_*, the 802.11 status or reason code).
+    pub refused: (u8, u16),
 }
+
+/// Why a join failed (Joined::why). Added by m-apps' sloppy fork: the picker says each in its own words.
+/// Not heard on any 2.4 GHz channel (out of reach, off, or 5 GHz only).
+pub const WHY_NOT_HEARD: u8 = 1;
+/// Heard, but not open or WPA2-PSK (WPA3 only, enterprise, WEP, PMF required).
+pub const WHY_SECURITY: u8 = 2;
+/// WPA2, and no password given.
+pub const WHY_PASSWORD_NEEDED: u8 = 3;
+/// No answer to authentication.
+pub const WHY_NO_ANSWER: u8 = 4;
+/// Authentication or association refused (Joined::refused says how, if it did).
+pub const WHY_TURNED_AWAY: u8 = 5;
+/// Associated, the handshake's first message answered, its third never came: the password, or a weak signal.
+pub const WHY_NO_M3: u8 = 6;
+/// Associated, and the handshake never started.
+pub const WHY_NO_HANDSHAKE: u8 = 7;
+/// Joined, and DHCP gave no address.
+pub const WHY_NO_ADDRESS: u8 = 8;

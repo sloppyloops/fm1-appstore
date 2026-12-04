@@ -22,6 +22,8 @@ MB := m-bootloader
 APPS := hello crashtest hangtest panictest usbdisk slots tone mp3 jpeg wifi
 # Built once more as universal apps, in build/any.
 UNIVERSAL_APPS := hello usbdisk slots mp3 wifi
+# Built for the FM-1 alone (their app.mk adds them).
+FM1_ONLY_APPS :=
 # Rust's optimisation level: z, the smallest, with -inline-minsize-hint-threshold (pi32v2-llvm 23.1.6-2), as
 # m-bootloader has it. An app can have its own: <name>_OPT := 2.
 RUST_OPT ?= z
@@ -36,7 +38,8 @@ rust_flags = --target pi32v2-unknown-none --edition 2024 -C opt-level=$(1) -C co
 	--remap-path-prefix=$(CURDIR)=. --sysroot build/rust/sysroot -Clinker-plugin-lto -Clto=fat
 KIT_SRC := $(wildcard kit/*.rs)
 MB_SRC := $(wildcard $(MB)/rust/src/*.rs $(MB)/rust/src/*/*.rs)
-# A stack for each app. An app can have its own: <name>_STACK := 0x8000
+# A stack for each app. An app can have its own: <name>_STACK := 0x8000. One that never returns (it resets) can keep
+# its stacks below the slots, from <name>_STACKS_AT to <name>_STACKS_END (kit/app.ld.S), and its .dma from <name>_LOW.
 APP_STACK_DEFAULT := 0x4000
 # The card's MENU.BIN loads the launcher, in the 32 KiB stage 2 has (m-bootloader's docs/SPEC.md §11.5). The launcher
 # runs from 0x01C0A800, with the 48 KiB below 0x01C16800, which an app that returns leaves alone (§11.8).
@@ -104,6 +107,7 @@ test:
 # What an app adds to the build: apps/<app>/app.mk, with its tests in APP_TESTS, and anything its build makes.
 APP_TESTS :=
 -include $(wildcard apps/*/app.mk)
+all: $(foreach a,$(FM1_ONLY_APPS),build/fm1/$(a).app)
 
 # make fuzz: the parsers of what comes from a card or the radio, fuzzed for FUZZ_SECONDS each (tests/fuzz_test.py):
 # tests/fuzz/*_fuzz.rs, built with the pi32v2 Rust compiler (PI32V2_RUST) with coverage, and linked with libFuzzer by
@@ -164,9 +168,9 @@ build/$(2)/$(1)/$(1).o: $$(wildcard apps/$(1)/*.rs apps/$(1)/*/*.rs apps/$(1)/ap
 		--extern kit=build/$(2)/rust/libkit.rlib -L build/$(2)/rust apps/$(1)/main.rs -o $$@
 build/$(2)/$(1)/app.ld: kit/app.ld.S $$(wildcard apps/$(1)/app.mk) Makefile
 	@mkdir -p $$(@D)
-	$(CLANG) -E -P -x c -DAPP_STACK=$$(or $$($(1)_STACK),$(APP_STACK_DEFAULT)) -DAPP_ORIGIN=$$(or $$($(1)_ORIGIN),0x1c30000) -DAPP_LENGTH=$$(or $$($(1)_LENGTH),0x4f000) -DAPP_LOW=$$(or $$($(1)_LOW),0x1c16800) $$< -o $$@
+	$(CLANG) -E -P -x c -DAPP_STACK=$$(or $$($(1)_STACK),$(APP_STACK_DEFAULT)) -DAPP_ORIGIN=$$(or $$($(1)_ORIGIN),0x1c30000) -DAPP_LENGTH=$$(or $$($(1)_LENGTH),0x4f000) -DAPP_LOW=$$(or $$($(1)_LOW),0x1c16800) $$(if $$($(1)_STACKS_AT),-DAPP_STACKS_AT=$$($(1)_STACKS_AT) -DAPP_STACKS_END=$$($(1)_STACKS_END)) $$< -o $$@
 build/$(2)/$(1).elf: build/$(2)/start.o build/$(2)/$(1)/$(1).o build/$(2)/rust/kit.o build/$(2)/rust/mboot.o $(RUNTIME) build/$(2)/$(1)/app.ld
-	$(LINK) --plugin-opt=O3 --relax --gc-sections -T build/$(2)/$(1)/app.ld -Map build/$(2)/$(1).map -o $$@ $$(filter %.o,$$^)
+	$(LINK) --plugin-opt=$$(or $$($(1)_LTO),O3) --relax --gc-sections -T build/$(2)/$(1)/app.ld -Map build/$(2)/$(1).map -o $$@ $$(filter %.o,$$^)
 build/$(2)/$(1).app: build/$(2)/$(1).elf $(MB)/tools/stage2.py
 	$(OBJCOPY) -O binary -j .text $$< build/$(2)/$(1).raw
 	python3 $(MB)/tools/stage2.py --app $(2) build/$(2)/$(1).raw $$@
@@ -174,6 +178,7 @@ endef
 $(foreach a,$(APPS) menu picker,$(eval $(call APP_template,$(a),fm1)))
 $(foreach a,$(APPS) menu picker,$(eval $(call APP_template,$(a),smk37)))
 $(foreach a,$(UNIVERSAL_APPS) menu picker,$(eval $(call APP_template,$(a),any)))
+$(foreach a,$(FM1_ONLY_APPS),$(eval $(call APP_template,$(a),fm1)))
 
 build/%/MENU.BIN: build/%/menu.elf $(MB)/tools/stage2.py
 	$(OBJCOPY) -O binary -j .text $< build/$*/menu.raw

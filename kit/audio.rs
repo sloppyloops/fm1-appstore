@@ -33,8 +33,8 @@ const PLL_STOCK1: u32 = 0x3f50_3026;
 const PLL_CON1_MASK: u32 = 0x07ff_ffff;
 const PENDING_HALF: u8 = 0x80;
 
-/// The DMA's: both halves, which it reads in turn. Each half is a cell of its own, so lending the free one never
-/// borrows the one the DMA is reading.
+/// The DMA's (unless start_in() is given another): both halves, which it reads in turn. Each half is a cell of its
+/// own, so lending the free one never borrows the one the DMA is reading.
 #[repr(C)]
 struct Halves([UnsafeCell<[i32; HALF_WORDS]>; 2]);
 
@@ -57,6 +57,9 @@ fn pin_out(pin: u32, high: bool) {
 pub struct Audio {
     /// The half free_half() gave, until filled().
     free: Option<usize>,
+    /// The halves, one after the other, and each one's length in words: BUFFER's, or a caller's (start_in).
+    at: *mut i32,
+    words: usize,
 }
 
 /// Whether an Audio exists, which holds the buffer.
@@ -67,11 +70,27 @@ pub fn start() -> Option<Audio> {
     if RUNNING.read() {
         return None;
     }
-    RUNNING.set(true);
-    for half in &BUFFER.0 {
-        // Safety: the DMA isn't running yet, and nothing else holds the buffer: no Audio exists.
-        unsafe { (*half.get()).fill(0) };
+    // Both halves, from the buffer's address: they're one after the other (repr(C)), each in its cell.
+    start_at((&raw const BUFFER).cast::<i32>().cast_mut(), HALF_WORDS)
+}
+
+/// Starts sound from a caller's buffer instead of BUFFER (which then isn't linked in): its two halves are its first
+/// and second half (an even length, at most 2 x 65535 words, in RAM the DMA reaches: below 0x01C20000, SPEC §11.8).
+/// Shorter halves need filling more often: each is `buf.len() / 4` frames. Fill them with [`Audio::half_slice`].
+/// None while sound is going already.
+pub fn start_in(buf: &'static mut [i32]) -> Option<Audio> {
+    let words = buf.len() / 2;
+    if RUNNING.read() || words == 0 || words > usize::from(u16::MAX) || words % 2 != 0 {
+        return None;
     }
+    start_at(buf.as_mut_ptr(), words)
+}
+
+fn start_at(at: *mut i32, words: usize) -> Option<Audio> {
+    RUNNING.set(true);
+    // Safety: 2 x words of the buffer start_in() or start() was given, which no Audio holds yet (RUNNING was clear),
+    // and the DMA isn't running yet.
+    unsafe { core::slice::from_raw_parts_mut(at, 2 * words) }.fill(0);
     pin_out(6, false);
     hal_delay_us(5000);
     CON0.write(0);
@@ -86,7 +105,7 @@ pub fn start() -> Option<Audio> {
     pin_out(1, true);
     CON0.set(0x80);
     CON0.clear(0x40);
-    LEN.write(HALF_WORDS as u16);
+    LEN.write(words as u16);
     CON0.clear(0x400);
     CON0.clear(0x200);
     CLK_CON2.write(CLK_CON2.read() & 0xffff_f0ff);
@@ -94,8 +113,7 @@ pub fn start() -> Option<Audio> {
     CON3.write((CON3.read() & 0x1f) | 0x80);
     CON1.set(1 << 12);
     CON1.set(1 << 14);
-    // Both halves, from the first's address: they're one after the other (repr(C)).
-    ADR3.write(crate::hw::dma_address(BUFFER.0[0].get().cast()));
+    ADR3.write(crate::hw::dma_address(at.cast()));
     pin_out(6, true);
     CON1.clear(1 << 15);
     CON2.write(0x0f);
@@ -103,7 +121,7 @@ pub fn start() -> Option<Audio> {
     CON0.set(0x800);
     hal_delay_us(5000);
     pin_out(6, true);
-    Some(Audio { free: None })
+    Some(Audio { free: None, at, words })
 }
 
 impl Audio {
@@ -131,10 +149,16 @@ impl Audio {
     /// The half free_half() gave, 0 or 1, while the DMA plays the other. Any other is a panic: the DMA could be reading
     /// it.
     pub fn half(&mut self, which: usize) -> &mut [i32; HALF_WORDS] {
+        assert!(self.words == HALF_WORDS);
+        self.half_slice(which).try_into().unwrap()
+    }
+
+    /// As [`Audio::half`], for any buffer (start_in's too): its length is the half's, in words (2 a frame).
+    pub fn half_slice(&mut self, which: usize) -> &mut [i32] {
         assert!(self.free == Some(which));
-        // Safety: the free half, borrowed from self so one at a time, and no longer than until filled(), which takes
-        // self too. The DMA reads only the other half meanwhile.
-        unsafe { &mut *BUFFER.0[which].get() }
+        // Safety: the free half of the buffer start() or start_in() took, borrowed from self so one at a time, and no
+        // longer than until filled(), which takes self too. The DMA reads only the other half meanwhile.
+        unsafe { core::slice::from_raw_parts_mut(self.at.add(which * self.words), self.words) }
     }
 
     /// The half is full: the DMA may play it from now.

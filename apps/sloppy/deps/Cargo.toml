@@ -1,0 +1,29 @@
+# SPDX-License-Identifier: MIT
+# The crates.io crates the sloppy app uses, built by cargo for pi32v2 against the kit sysroot (apps/sloppy/app.mk)
+# and for the computer, for the host tests. Vendored in vendor/ (cargo vendor), so a build needs no network.
+[package]
+name = "sloppy_deps"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+smoltcp = { version = "=0.14.0", default-features = false, features = ["medium-ethernet", "proto-ipv4", "socket-tcp", "socket-dns"] }
+
+# Ed25519 verification, one of the two (measured: docs/CATALOG.md); none by default.
+ed25519-compact = { version = "=2.6.1", default-features = false, features = ["opt_size"], optional = true }
+salty = { version = "=0.3.0", default-features = false, optional = true }
+
+[profile.release]
+opt-level = "z"
+codegen-units = 1
+debug = 0
+
+[features]
+# For the host tests only: the simulated network runs a DNS server.
+host = ["smoltcp/socket-udp"]
+sig-compact = ["dep:ed25519-compact"]
+sig-salty = ["dep:salty"]

@@ -93,7 +93,7 @@ static STATE: Global<State> = Global::new(State {
     out: [0; TEXT_MOST],
     text_n: 0,
     locked: None,
-    keys: Keys { piano: 0, piano_pressed: 0, buttons: 0, buttons_pressed: 0 },
+    keys: Keys { piano: 0, piano_pressed: 0, buttons: 0, buttons_pressed: 0, turned: [0; keys::ENCODERS] },
     board: 0,
     lsb: 0,
     card_started: false,

@@ -1,0 +1,11 @@
+# Installs known to crash unless the firmware data area (VM, 0x93000..0xE9000) is erased first: the new firmware
+# reads the old one's saved data at start and fails (an FM-1 left in ROM boot). Hand-maintained; read by
+# tools/sloppy_catalog.py into each manifest's "clean over" list, which makes the picker's Clean start compulsory.
+#
+#   <new id> over <old id>    the catalog ids; "*" = any other firmware, including one the catalog doesn't know
+#
+# Source: ChoralRoot docs/INSTALL-COMPAT.md: ChoralRoot refuses
+# to install over Sloop, Felucca 0.x betas and unknown firmwares after Sloop -> ChoralRoot left an FM-1 in ROM boot.
+# Felucca's betas aren't separate catalog ids, so "*" covers them (and Sloop's forks).
+choralroot over sloop
+choralroot over *

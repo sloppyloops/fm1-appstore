@@ -4,13 +4,20 @@
 //! here under MPL-2.0): Copyright (C) 2026 Henri David (hdavid), Optimist (github.com/w0ts/optimist).
 //!
 //! Open and WPA2-PSK networks can be joined (network.rs says what's heard), nothing else, WPA3-only among them.
+//!
+//! Changed by m-apps' sloppy fork: a failed join says why as a code too (Joined::why, network.rs WHY_*), with what the
+//! network said if it refused (an authentication or association status, a deauthentication or disassociation reason:
+//! frames::refusal), and the handshake's wait ends when the network sends one.
 use crate::bsp::fm1_ble::{self, rng32};
 use crate::bsp::fm1_ble_rf::Rf;
 use crate::bsp::fm1_cc::{rd, wr};
 use crate::bsp::fm1_time::{self, TICKS_PER_US, ticks};
 use crate::bsp::fm1_wifi::{self as wifi, Buf};
 use crate::frames;
-use crate::network::{Ap, Joined, OPEN, OTHER, STEP_ADDRESS, STEP_FINDING, STEP_JOINING, STEP_KEY, STEP_RADIO, STEPS};
+use crate::network::{
+    Ap, Joined, OPEN, OTHER, STEP_ADDRESS, STEP_FINDING, STEP_JOINING, STEP_KEY, STEP_RADIO, STEPS, WHY_NO_ADDRESS, WHY_NO_ANSWER,
+    WHY_NO_HANDSHAKE, WHY_NO_M3, WHY_NOT_HEARD, WHY_PASSWORD_NEEDED, WHY_SECURITY, WHY_TURNED_AWAY,
+};
 use crate::sha1hw;
 use crate::wifi_crypto::PmkJob;
 use crate::wifi_ip::WifiIp;
@@ -98,6 +105,8 @@ pub struct State {
     /// Probe responses naming it: whether asking by name is heard.
     answers: u32,
     probe_seq: u16,
+    /// What the network said when it refused us, if it did (frames::refusal).
+    refused: (u8, u16),
 }
 
 static STATE: Global<State> = Global::new(State {
@@ -117,6 +126,7 @@ static STATE: Global<State> = Global::new(State {
     found: Ap::new(),
     answers: 0,
     probe_seq: 0,
+    refused: (0, 0),
 });
 
 /// The radio, which the app takes once.
@@ -213,6 +223,9 @@ fn on_find(s: &mut State, want: &[u8], m: &[u8], rssi: i8) {
 }
 
 fn on_join(s: &mut State, tx: &mut Tx, f: &[u8]) {
+    if let Some(r) = frames::refusal(f, &s.mac, &s.found.bssid) {
+        s.refused = r;
+    }
     let mut tx_len = 0;
     if s.sta.state != Station::Connected && s.sta.rx_frame(f, frame_out(tx), &mut tx_len) == 1 && tx_len != 0 {
         send(&mut s.count, tx, tx_len);
@@ -403,9 +416,9 @@ impl Radio {
         true
     }
 
-    /// None, or what failed.
-    fn join_found(&mut self, want: &[u8]) -> Option<&'static str> {
-        let mut why = "It didn't answer";
+    /// None, or what failed: in words and as a WHY_ code.
+    fn join_found(&mut self, want: &[u8]) -> Option<(&'static str, u8)> {
+        let mut why = ("It didn't answer", WHY_NO_ANSWER);
         self.s.count = NO_COUNT;
         for attempt in 1..=ATTEMPTS {
             let s = &mut *self.s;
@@ -414,6 +427,7 @@ impl Radio {
             s.sta.set_pmk(&s.pmk, want);
             s.sta.set_ap(&s.found.bssid);
             s.sta.state = Station::Auth;
+            s.refused = (0, 0);
             self.send(|s, b| s.sta.build_deauth(b));
             let t0 = self.s.now_ms();
             while self.s.now_ms().wrapping_sub(t0) < 150 {
@@ -421,11 +435,15 @@ impl Radio {
             }
             if !self.step(Station::Auth, build_auth) || self.s.sta.state != Station::Assoc {
                 let c = self.s.count;
-                log!("no auth answer: ", c.frames, " frames heard, ", c.sent, " sent, ", c.send_errors, " send errors");
+                log!("no auth answer: ", c.frames, " frames heard, ", c.sent, " sent, ", c.send_errors, " send errors, refused ",
+                    self.s.refused.0, ":", self.s.refused.1);
+                if self.s.refused.0 != 0 {
+                    why = ("It turned the unit away", WHY_TURNED_AWAY);
+                }
                 continue;
             }
             if !self.step(Station::Assoc, build_assoc) || self.s.sta.state < Station::WaitM1 {
-                why = "It turned the unit away";
+                why = ("It turned the unit away", WHY_TURNED_AWAY);
                 continue;
             }
             // Open: associated is joined. (The station now waits for WPA2's first key message, which won't come.)
@@ -433,19 +451,25 @@ impl Radio {
                 return None;
             }
             let t0 = self.s.now_ms();
+            // Until it's done, fails, or the network sends us away (a wrong password's usual end: reason 15 or 2).
             while self.s.sta.state != Station::Connected
                 && self.s.sta.state != Station::Failed
+                && self.s.refused.0 < frames::REFUSED_DEAUTH
                 && self.s.now_ms().wrapping_sub(t0) < HANDSHAKE_MS
             {
                 self.receive(24, &mut on_join_rx);
                 app::feed();
             }
-            log!("join attempt ", attempt, ": state ", self.s.sta.state as u32);
+            log!("join attempt ", attempt, ": state ", self.s.sta.state as u32, ", refused ", self.s.refused.0, ":", self.s.refused.1);
             if self.s.sta.state == Station::Connected {
                 return None;
             }
             // The AP checks our M2 with the key from the password: with the wrong one, it never sends M3.
-            why = if self.s.sta.state == Station::WaitM3 { "Wrong password" } else { "It didn't start the handshake" };
+            why = if self.s.sta.state == Station::WaitM3 {
+                ("Wrong password", WHY_NO_M3)
+            } else {
+                ("It didn't start the handshake", WHY_NO_HANDSHAKE)
+            };
         }
         // Associated, perhaps, but not joined: say so, rather than leave the router waiting.
         self.send(|s, b| s.sta.build_deauth(b));
@@ -481,6 +505,7 @@ impl Radio {
         }
         let found = self.s.found;
         if found.rssi == -128 {
+            r.why = WHY_NOT_HEARD;
             return Some("Not heard here");
         }
         r.rssi = found.rssi;
@@ -488,10 +513,12 @@ impl Radio {
         log!(ssid, ": channel ", found.channel, ", ", i32::from(found.rssi), " dBm, security ", found.security, ", ",
             self.s.answers, " probe responses");
         if found.security == OTHER {
+            r.why = WHY_SECURITY;
             return Some("Not WPA2: can't join it");
         }
         self.s.open_net = found.security == OPEN;
         if !self.s.open_net && pass.is_empty() {
+            r.why = WHY_PASSWORD_NEEDED;
             return Some("It needs a password");
         }
         wifi::set_channel(u32::from(found.channel));
@@ -509,8 +536,9 @@ impl Radio {
         }
         at(r, STEP_JOINING);
         wifi_sta::clear_hw_keys();
-        if let Some(why) = self.join_found(ssid) {
-            return Some(why);
+        if let Some((words, why)) = self.join_found(ssid) {
+            (r.why, r.refused) = (why, self.s.refused);
+            return Some(words);
         }
         self.s.joined = true;
         let t0 = self.s.now_ms();
@@ -537,6 +565,7 @@ impl Radio {
                 log!("no address: ", c.frames, " frames, ", c.data, " data, ", c.ours, " ours, ", c.ip, " to IP; ", c.sent,
                     " sent, ", c.send_errors, " send errors; DHCP state ", ip.dhcp_state as u32, ", ", ip.dhcp_retries,
                     " tries");
+                r.why = WHY_NO_ADDRESS;
                 return Some("Joined, but no address");
             }
             app::feed();
@@ -546,6 +575,53 @@ impl Radio {
         (r.ip, r.gateway, r.dns, r.ms, r.step) = (ip.ip, ip.gw, ip.dns, ms, STEPS);
         log!("address ", Hex(ip.ip, 8), " gateway ", Hex(ip.gw, 8), " dns ", Hex(ip.dns, 8), ", ", ms, " ms");
         None
+    }
+
+    // ---- for an IP stack of an app's own (apps/sloppy: smoltcp, TCP), in place of wifi_ip's UDP, after join() ----
+
+    /// The next frame received, if any: true if one came. A data frame's EAPOL message (a new group key) is answered
+    /// here, as on_data does; any other frame goes to f as its 802.11 frame. Added by m-apps' sloppy fork.
+    #[allow(dead_code)]
+    #[cfg_attr(target_arch = "pi32v2", optimize(speed))]
+    pub fn next_frame(&mut self, f: &mut dyn FnMut(&[u8])) -> bool {
+        let mut got = false;
+        self.receive(1, &mut |s, tx, fr, _| {
+            got = true;
+            let len = fr.len();
+            if len >= 32 && fr[0] & 0x0C == 0x08 {
+                let header = if fr[0] & 0x80 != 0 { 26 } else { 24 };
+                if len >= header + 8 && fr[header + 6] == 0x88 && fr[header + 7] == 0x8E {
+                    let mut tx_len = 0;
+                    if s.sta.rx_frame(fr, frame_out(tx), &mut tx_len) == 1 {
+                        send(&mut s.count, tx, tx_len);
+                    }
+                    return;
+                }
+            }
+            f(fr);
+        });
+        got
+    }
+
+    /// Sends the 802.11 frame build writes into the radio's buffer (its length returned; 0 sends nothing), with the
+    /// receiver's ACK awaited and retried by the MAC. Added by m-apps' sloppy fork.
+    #[allow(dead_code)]
+    pub fn send_frame(&mut self, build: impl FnOnce(&mut [u8]) -> u32) {
+        self.send(|_, b| build(b));
+    }
+
+    /// After join(): our address, the access point's, whether the MAC encrypts what we send, and DHCP's lease in host
+    /// order: [address, netmask, gateway, DNS server]. Added by m-apps' sloppy fork.
+    #[allow(dead_code)]
+    pub fn lease(&self) -> ([u8; 6], [u8; 6], bool, [u32; 4]) {
+        let ip = &self.s.ip;
+        (ip.mac, ip.bssid, ip.protect, [ip.ip, ip.netmask, ip.gw, ip.dns])
+    }
+
+    /// The radio's clock (TIMER4), in microseconds. Added by m-apps' sloppy fork.
+    #[allow(dead_code)]
+    pub fn now_us(&mut self) -> i64 {
+        self.s.now_us()
     }
 
     /// Leaves the network joined, if any.

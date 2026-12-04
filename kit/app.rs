@@ -162,6 +162,23 @@ pub fn guard(on: bool) {
     sync_cpu();
 }
 
+/// What the retained area's first 8 bytes held when the app started (the guard put download mode's word there since,
+/// and puts these back when it goes off), if they start with `magic`; they are then cleared (here and in what the guard
+/// puts back). For a word a bootloader leaves its app, such as SloppyLoops' "SLB2" (fm1-bootloader).
+pub fn take_retained_word(magic: &[u8; 4]) -> Option<[u8; 8]> {
+    // Safety: the guard's own copy; nothing else holds it now.
+    let g = unsafe { GUARD.get() };
+    // (app_start turns the guard on before the app's main.)
+    let saved = &mut g.retained;
+    if saved[..4] != *magic {
+        return None;
+    }
+    let mut w = [0u8; 8];
+    w.copy_from_slice(&saved[..8]);
+    saved[..8].fill(0);
+    Some(w)
+}
+
 /// Which board this is: 1 FM-1, 2 SMK-37, or 0 if a universal app can't tell, when it mustn't touch the screen, the
 /// keys or the card, as their pins differ. Found from the flash, never by driving pins (m-bootloader's SPEC §8.1): the
 /// SMK-37's factory calibration (trimdat at 0xC1224) or m-bootloader's copy of it (TRIMCOPY at 0xFF000) says SMK-37;
@@ -250,6 +267,14 @@ fn crash_end(title: &[u8]) -> ! {
     hal_reset()
 }
 
+static FROM_ROM: crate::Global<bool> = crate::Global::new(false);
+
+/// Whether M-Flasher's run-ram started this app (by the ROM): then returning ends in download mode, which keeps the
+/// log; otherwise it goes back to what started it. Added by m-apps' sloppy fork, which always resets.
+pub fn started_by_rom() -> bool {
+    FROM_ROM.read()
+}
+
 /// kit/start.S calls this on the app's own stacks.
 #[unsafe(no_mangle)]
 pub extern "C" fn app_start(mut argument: u32) -> i32 {
@@ -269,6 +294,7 @@ pub extern "C" fn app_start(mut argument: u32) -> i32 {
         }
     }
     log::begin(&trailer);
+    FROM_ROM.set(from_rom);
     // The launcher's, copied: it stays in the launcher's RAM, but the app needn't rely on that.
     // Safety: start.S wrote it before calling here, and a launcher's is a whole AppLaunch.
     let given = unsafe { (&raw const app_launch_given).read_volatile() };
