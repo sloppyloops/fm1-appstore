@@ -3,8 +3,8 @@
 This is the SloppyLoops picker: a WiFi firmware store that runs on the M-VAVE **FM-1** itself. Browse firmwares with
 their screenshots and credits, install one over WiFi, swap between them with **PLAY** at power-on. It is a fork of
 Julius Vitkauskas' [m-apps](https://github.com/jvitkauskas/m-apps) (MIT, with MPL-2.0 and Apache-2.0 parts); the
-store is `apps/sloppy`, built on m-apps' WiFi app (radio, WPA2, DHCP), the kit, and the
-[SloppyLoops bootloader](https://github.com/sloppyloops/fm1-bootloader), which keeps it in one of two checked flash
+store is `apps/sloppy`, built on m-apps' WiFi app (radio, WPA2, DHCP), the kit, and
+[SloppyLoops Boot](https://github.com/sloppyloops/fm1-bootloader) (our bootloader, based on m-bootloader), which keeps it in one of two checked flash
 slots and falls back to the previous copy if an update doesn't come up.
 
 What is in here:
@@ -25,10 +25,18 @@ The picker the installer sends (`sloppy-sfx.app`) is the release build of this r
 bucketed values only: no id of the unit, the network or its owner ([docs/WEB-INSTALLER.md](docs/WEB-INSTALLER.md)
 section 5). Your WiFi password stays on the unit.
 
+## Support
+
+**Problems, questions and bug reports about the SloppyLoops app store or SloppyLoops Boot go to SloppyLoops, not to
+upstream:** open an issue [here](https://github.com/sloppyloops/fm1-appstore/issues), see
+[sloppyloops.io/recovery](https://sloppyloops.io/recovery), or message [u/shizman](https://www.reddit.com/user/shizman)
+on Reddit. Please don't contact Julius Vitkauskas or open issues on m-apps or m-bootloader about this fork: he doesn't
+maintain it.
+
 ## Install
 
-[sloppyloops.io/get](https://sloppyloops.io/get) in Chrome or Edge, FM-1 on USB: the page saves a backup, installs the
-bootloader and this picker, and sets up WiFi with you. Then hold **PLAY** while switching the FM-1 on.
+[sloppyloops.io/get](https://sloppyloops.io/get) in Chrome or Edge, FM-1 on USB: the page saves a backup, installs
+SloppyLoops Boot and this picker, and sets up WiFi with you. Then hold **PLAY** while switching the FM-1 on.
 
 ## Build and test
 
@@ -50,17 +58,17 @@ build, and sign with `tools/sloppy_catalog.py --key my.seed` ([docs/CATALOG.md](
 
 ## Recovery: getting out of trouble
 
-Nothing here needs a computer program from us; the bootloader's own menu and M-VAVE's tools always work.
+Nothing here needs a computer program from us; SloppyLoops Boot's own menu and M-VAVE's tools always work.
 
 | You want | Do this |
 |---|---|
 | **A backup first** | The installer at [sloppyloops.io/get](https://sloppyloops.io/get) offers "save a copy first": the whole 1 MiB flash (boot area included) goes to a file on your computer, read over USB MIDI, nothing uploaded. Keep it: it is the only way back to *your* unit's stock bootloader without M-VAVE's updater. |
 | **Start your firmware, skip SloppyLoops** | Hold any key other than PLAY, HOME or REC while switching on: the firmware starts at once. |
 | **Open SloppyLoops (the app store)** | Hold **PLAY** while switching on (or press it while the splash shows). |
-| **The bootloader's menu** | Hold **HOME** about a second while switching on. The menu has MIDI MODE, DOWNLOAD MODE, SLOPPYLOOPS and BOOT APP. With no SloppyLoops kept on the unit, the bootloader behaves exactly like m-bootloader: hold **PLAY** for the menu. |
-| **Reinstall a firmware from a browser** | Menu → **MIDI MODE**, then any FM-1 web installer that talks to m-bootloader's MIDI mode (sloppyloops.io/get, SLOOP's, Felucca's, ...). |
+| **SloppyLoops Boot's menu** | Hold **HOME** about a second while switching on. The menu (titled SLOPPYLOOPS BOOT from the next release; `3.0-sloppy-8cc09c3` still shows upstream's title) has MIDI MODE, DOWNLOAD MODE, SLOPPYLOOPS and BOOT APP. With no SloppyLoops kept on the unit, the bootloader behaves exactly like m-bootloader: hold **PLAY** for the menu. |
+| **Reinstall a firmware from a browser** | Menu → **MIDI MODE**, then any FM-1 web installer that talks to the MIDI mode (the same protocol as m-bootloader's) (sloppyloops.io/get, SLOOP's, Felucca's, ...). |
 | **ROM download mode (M-Flasher)** | Hold **REC** about a second while switching on. The unit shows up as the chip's USB download device; [M-Flasher](https://github.com/jvitkauskas/m-flasher) can read, write and restore the whole flash from there, including your backup. This is in the chip's ROM: no flash contents can break it. |
-| **Remove SloppyLoops, keep the bootloader** | Hold PLAY while switching on, press **GLO** (Settings), choose *Remove SloppyLoops*, hold PLAY. The picker's copies are erased and the unit restarts into its firmware. GLO also works on the WiFi problem screens. |
+| **Remove SloppyLoops, keep SloppyLoops Boot** | Hold PLAY while switching on, press **GLO** (Settings), choose *Remove SloppyLoops*, hold PLAY. The picker's copies are erased and the unit restarts into its firmware. GLO also works on the WiFi problem screens. |
 | **Back to M-VAVE's bootloader, with your backup** | On sloppyloops.io/get, *Remove SloppyLoops → Back to the M-VAVE bootloader*, pick your backup file: the restore writer puts your unit's own first 16 KiB back and erases SloppyLoops ([protocol](https://github.com/sloppyloops/fm1-appstore/blob/main/docs/WEB-INSTALLER.md), section 8). Or write the backup back with M-Flasher from download mode. |
 | **Back to stock, no backup** | Run M-VAVE's official FM-1 updater (M-VAVE's website): an official update puts M-VAVE's firmware **and** its bootloader back. We never ship M-VAVE's or JieLi's bootloader. |
 

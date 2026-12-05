@@ -33,3 +33,6 @@ SloppyLoops builds on other people's open work. Thank you.
 Vendored crates (smoltcp, salty, heapless, ...) and minimp3 (CC0-1.0) are listed with their licences in
 `apps/sloppy/NOTICE.TXT` (fm1-appstore). M-VAVE and FM-1 are M-VAVE's trademarks; this project is not affiliated
 with M-VAVE.
+
+The SloppyLoops app store and SloppyLoops Boot are maintained by SloppyLoops: issues go to
+[sloppyloops/fm1-appstore](https://github.com/sloppyloops/fm1-appstore/issues), not to m-apps or m-bootloader.
