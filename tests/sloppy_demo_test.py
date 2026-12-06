@@ -208,6 +208,23 @@ with tempfile.TemporaryDirectory() as d:
         if r.returncode or 'remove: done' not in log or 'slot 1 head' in r.stdout or 'reset after the install' not in r.stdout:
             sys.exit(r.stderr or 'sloppy demo: Remove SloppyLoops did not erase the copy and reset')
         print('sloppy demo: boot v2: Remove SloppyLoops erased the copy and reset into the firmware')
+        # A firmware that needs the store's room (aether: its footprint covers both slots): the Install hold opens one
+        # clear screen ("Installing it removes the store."); REC changes nothing, PLAY erases the copies and installs.
+        for case, keys in (('keep', 'rec; wait 2000; rec'), ('remove', 'play; wait 90000')):
+            out = Path(d) / f'noroom-{case}'
+            out.mkdir(exist_ok=True)
+            script.write_text(f'keys: wait home; type aether; wait idle; play; wait idle; hold play 1500; wait 3000; {keys}\n')
+            r = subprocess.run([ROOT / 'build/host/sloppy_demo_host', serve, script, out, sfx], capture_output=True, text=True, timeout=900)
+            print(r.stdout, end='')
+            log = (out / 'log.txt').read_text()
+            if r.returncode or 'picker: no free slot' not in log:
+                sys.exit(r.stderr or f'sloppy demo: no-room {case}: aether did not reach the no-room screen')
+            if case == 'keep' and ('aether: failed 3022' not in log or 'its slots erased' in log or 'slot 1 head' not in r.stdout
+                                   or 'reset after the install' in r.stdout):
+                sys.exit('sloppy demo: no-room back: REC on the no-room screen changed something')
+            if case == 'remove' and ('its slots erased' not in log or 'reset after the install' not in r.stdout or 'slot 1 head' in r.stdout):
+                sys.exit('sloppy demo: no-room install: PLAY did not erase the copies and install')
+        print('sloppy demo: boot v2: no-room firmware: one screen; REC: nothing changed; PLAY: erased, installed')
         # ...also with no working WiFi (Settings from the WiFi problem screen, GLO): the network not heard every time.
         os.environ['SLOPPY_DEMO_JOIN'] = '1,1,1,1,1,1'
         out = Path(d) / 'remove-offline'
@@ -220,7 +237,7 @@ with tempfile.TemporaryDirectory() as d:
         if r.returncode or 'remove: done' not in log or 'slot 1 head' in r.stdout or 'catalog: page 0' in log:
             sys.exit(r.stderr or 'sloppy demo: Remove SloppyLoops was not reachable without the catalog')
         print('sloppy demo: boot v2: Remove SloppyLoops from the WiFi problem screen (no catalog): erased, reset')
-        # An update by itself: a newer picker in the catalog. On this unit SLOOP keeps its data in slot A, so there's
+        # An update by itself: a newer picker in the catalog (17: one past this build's VERSION_NUM). On this unit SLOOP keeps its data in slot A, so there's
         # no second slot to fall back on: a release not marked stable waits; a stable one (all units) counts down and
         # goes into the running copy's own slot, on trial, then restarts into it; a stopped one: nothing.
         key = ROOT.parent / 'keys/dev-catalog.seed'
@@ -236,7 +253,7 @@ with tempfile.TemporaryDirectory() as d:
             cat = [sys.executable, str(ROOT / 'tools/sloppy_catalog.py'), '--key', str(key)]
             for roll, expect in (('1000', 'update: not now: no fall back'), ('1000,stable', 'restart into the picker'),
                                  ('1000,stable,stopped', 'update: not now: stopped')):
-                subprocess.run(cat + ['--picker', str(sfx), '14', str(upd), '--rollout', roll], check=True, capture_output=True)
+                subprocess.run(cat + ['--picker', str(sfx), '17', str(upd), '--rollout', roll], check=True, capture_output=True)
                 out = Path(d) / f'update-{roll}'
                 out.mkdir(exist_ok=True)
                 script.write_text('keys: wait home; wait 2000; rec\n')
@@ -245,7 +262,7 @@ with tempfile.TemporaryDirectory() as d:
                 log = (out / 'log.txt').read_text()
                 if r.returncode or (expect not in r.stdout and expect not in log):
                     sys.exit(r.stderr or f'sloppy demo: update with rollout {roll}: wanted {expect!r}')
-                if roll == '1000,stable' and 'slot 1 head: generation 3, version 14, on trial, tries used 0' not in r.stdout:
+                if roll == '1000,stable' and 'slot 1 head: generation 3, version 17, on trial, tries used 0' not in r.stdout:
                     sys.exit('sloppy demo: the update was not written on trial')
             print('sloppy demo: boot v2: updates: not stable + no second slot: waits; stable: countdown, on trial, restart; stopped: none')
         del os.environ['SLOPPY_DEMO_FROM']

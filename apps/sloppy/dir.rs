@@ -20,8 +20,15 @@ pub const NOT_THIS_CHIP: u8 = 1;
 pub const HAS_THUMB: u8 = 2;
 pub const HAS_PREVIEW: u8 = 4;
 pub const STAFF_PICK: u8 = 8;
+/// No picker slot is free next to it (or its footprint isn't reviewed): installing it removes the store (one screen says so).
+pub const NO_PICKER_ROOM: u8 = 16;
 /// Index entry flags bit 1: a staff pick (sloppy_catalog.py / build_full.py set it).
 pub const FLAG_STAFF_PICK: u32 = 2;
+/// Index entry flags bit 2: no picker slot is free next to it (sloppy_catalog.py picker_slot None).
+pub const FLAG_NO_PICKER_ROOM: u32 = 4;
+/// Index entry flags bit 3: the store stays beside it (store policy: footprint measured and its user data known clear of
+/// the slots and keep sectors, a reviewed table). The picker shows nothing extra for it; its writes still decide.
+pub const FLAG_STORE_VERIFIED: u32 = 8;
 
 /// The registry's categories (index rev 5 byte 308), 1 first: for search and a firmware's page.
 pub const CATEGORIES: [&[u8]; 7] = [b"Synths", b"Grooveboxes", b"Generative", b"Drums", b"Chords", b"Chiptune", b"Platform"];
@@ -123,6 +130,9 @@ impl<'a> Dir<'a> {
         if e.media & MEDIA_PREVIEW != 0 {
             flags |= HAS_PREVIEW;
         }
+        if e.flags & FLAG_NO_PICKER_ROOM != 0 {
+            flags |= NO_PICKER_ROOM;
+        }
         if staff_pick || e.flags & FLAG_STAFF_PICK != 0 {
             flags |= STAFF_PICK;
         }
@@ -197,12 +207,13 @@ impl<'a> Dir<'a> {
             for i in 0..self.count {
                 let r = self.get(i);
                 let starts = r.name.len() >= q.len() && r.name.iter().zip(q).all(|(&a, &b)| lower(a) == lower(b));
-                let hit = starts
+                let hit = r.image_kib != 0
+                    && (starts
                     || contains(r.name, q)
                     || contains(r.author, q)
                     || contains(r.id, q)
                     || TAGS.iter().enumerate().any(|(t, name)| r.tags >> t & 1 != 0 && contains(name, q))
-                    || (1..=CATEGORIES.len()).any(|c| usize::from(r.category) == c && contains(CATEGORIES[c - 1], q));
+                    || (1..=CATEGORIES.len()).any(|c| usize::from(r.category) == c && contains(CATEGORIES[c - 1], q)));
                 if hit && (pass == 0) == starts && n < out.len() {
                     out[n] = i as u16;
                     n += 1;

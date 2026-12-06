@@ -232,6 +232,11 @@ impl Server {
         }
         // SLOPPY_DEMO_FAIL=a.qoi,b.qoi: each of these fails its first two requests (a server error), as a network
         // that drops one: the picker must ask again by itself.
+        // SLOPPY_DEMO_DOWN=picker-fm1: every request for a file whose name has this in it gets no answer at all (the
+        // connection closed with nothing), as a network that drops between the catalog and the picker's keep.
+        if std::env::var("SLOPPY_DEMO_DOWN").is_ok_and(|d| !d.is_empty() && name.contains(d.as_str())) {
+            return Vec::new();
+        }
         let fail = std::env::var("SLOPPY_DEMO_FAIL").unwrap_or_default();
         if fail.split(',').any(|f| f == name) && self.asked[path] <= 2 {
             return b"HTTP/1.1 503 Busy\r\nContent-Length: 4\r\n\r\nbusy".to_vec();
@@ -329,6 +334,8 @@ enum Act {
 }
 
 struct Unit {
+    /// Every erase and program: (model ms, 'E'/'P', address), for SLOPPY_DEMO_FLASH_OUT's ops file.
+    ops: Vec<(i64, char, u32)>,
     /// Model time (us); the video's time (ms), which `speed` runs faster.
     now_us: i64,
     video_ms: f64,
@@ -374,6 +381,15 @@ fn with<R>(f: impl FnOnce(&mut Unit) -> R) -> R {
 }
 
 impl Unit {
+    /// SLOPPY_DEMO_CUT=N: the power goes before the flash operation numbered N (0 = the first erase or program): the
+    /// flash as the N operations before it left it (FLASH_OUT), for a power-cut sweep over everything a run writes.
+    fn cut_before_op(&mut self) {
+        if std::env::var("SLOPPY_DEMO_CUT").ok().and_then(|c| c.parse::<usize>().ok()) == Some(self.ops.len()) {
+            println!("power cut before flash operation {}", self.ops.len());
+            finish(self, "power cut");
+        }
+    }
+
     /// Model time passing: the world runs (the server, frames in flight), and the video's clock with it.
     fn pass(&mut self, us: i64) {
         let end = self.now_us + us;
@@ -848,16 +864,20 @@ mod hw {
         }
         fn erase(&mut self, at: u32) -> bool {
             with(|u| {
+                u.cut_before_op();
                 u.flash[at as usize..at as usize + 4096].fill(0xFF);
+                u.ops.push((u.now_us / 1000, 'E', at));
                 u.pass(45_000);
             });
             true
         }
         fn program(&mut self, at: u32, data: &[u8]) -> bool {
             with(|u| {
+                u.cut_before_op();
                 for (m, &d) in u.flash[at as usize..].iter_mut().zip(data) {
                     *m &= d;
                 }
+                u.ops.push((u.now_us / 1000, 'P', at));
                 u.pass(12_000);
             });
             true
@@ -949,12 +969,27 @@ fn finish(u: &mut Unit, why: &str) -> ! {
             }
         }
     }
+    // Boot v2 (fm1-mboot flashapp.rs): present() = a copy's head checks (the splash and SloppyLoops in the PLAY menu);
+    // load() = the copy a picker start runs (none: plain m-bootloader behaviour).
+    let present = relocate::SLOTS.iter().any(|&b| relocate::stored(&mut fl, b).is_some());
+    let pick = relocate::boot_pick(&mut fl, &mut buf);
+    println!("boot v2: present {present}, picker start {}", pick.map_or("none".to_string(), |s| format!("slot {s}")));
     let (log, n) = kit::log::text();
     std::fs::write(format!("{}/log.txt", u.out), &log[..n]).expect("log");
+    // SLOPPY_DEMO_FLASH_OUT=FILE: the flash as the picker left it (FILE), every erase and program (FILE.ops: "ms E|P addr"),
+    // for a next start (SLOPPY_DEMO_FLASH_IN) and the tests that count writes.
+    if let Ok(p) = std::env::var("SLOPPY_DEMO_FLASH_OUT") {
+        std::fs::write(&p, &u.flash).expect("flash out");
+        let ops: String = u.ops.iter().map(|(t, k, a)| format!("{t} {k} {a:#07x}\n")).collect();
+        std::fs::write(format!("{p}.ops"), ops).expect("flash ops");
+    }
+    println!("flash ops: {} erases, {} programs", u.ops.iter().filter(|o| o.1 == 'E').count(), u.ops.iter().filter(|o| o.1 == 'P').count());
     println!("demo: {} frames, {} audio events, {:.1} s of video ({why})", u.frames.len(), u.events.len(), u.video_ms / 1000.0);
     let total: u32 = u.server.asked.values().sum();
     let most = u.server.asked.iter().max_by_key(|a| *a.1).map(|(p, n)| format!("{p} {n} times")).unwrap_or_default();
     println!("requests: {total}, the most for one file: {most}");
+    // OUT_DIR/requests.txt: every path asked for, in order (what a list showed: its thumbnails; what a page opened).
+    std::fs::write(format!("{}/requests.txt", u.out), u.server.order.join("\n") + "\n").expect("requests");
     // The metrics (/pwa/d.txt?ev=...): one a event at most, and none with anything that names the unit or its network.
     let metrics: Vec<&String> = u.server.asked.keys().filter(|p| p.starts_with("/pwa/d.txt")).collect();
     println!("metrics: {metrics:?}");
@@ -1052,10 +1087,17 @@ fn main() {
     }
     // The flash as on a test unit: SLOOP installed, its data in VM, the picker in its third slot.
     let mut flash = vec![0xFFu8; 0x10_0000];
-    let sloop = std::fs::read(format!("{serve}/sloop.img")).expect("sloop.img");
+    // SLOPPY_DEMO_FW=ID: that firmware's image installed instead (no SLOOP data in VM).
+    let fw = std::env::var("SLOPPY_DEMO_FW").ok();
+    // (With SLOPPY_DEMO_FLASH_IN, below, the flash is that file's: no image needed, e.g. an identify-only record's.)
+    let flash_in = std::env::var_os("SLOPPY_DEMO_FLASH_IN").is_some();
+    let sloop = std::fs::read(format!("{serve}/{}.img", fw.as_deref().unwrap_or("sloop")))
+        .or_else(|e| if flash_in { Ok(Vec::new()) } else { Err(e) }).expect("firmware image");
     flash[0x4000..0x4000 + sloop.len().min(0x8F000)].copy_from_slice(&sloop[..sloop.len().min(0x8F000)]);
-    for (k, b) in flash[0x97000..0xA0000].iter_mut().enumerate() {
-        *b = (k * 7 % 251) as u8;
+    if fw.is_none() {
+        for (k, b) in flash[0x97000..0xA0000].iter_mut().enumerate() {
+            *b = (k * 7 % 251) as u8;
+        }
     }
     if let Some(sfx) = a.get(4).and_then(|p| std::fs::read(p).ok()) {
         let at = relocate::SLOTS[1] as usize;
@@ -1067,6 +1109,19 @@ fn main() {
         }
         flash[at..at + 16].copy_from_slice(&h);
         flash[at + 16..at + 16 + sfx.len()].copy_from_slice(&sfx);
+        // SLOPPY_DEMO_FALLBACK=1: the copy before an update in slot A too (generation 1, confirmed), as a self-update
+        // leaves it until the new one confirms (no SLOOP data there then).
+        if std::env::var_os("SLOPPY_DEMO_FALLBACK").is_some() {
+            let a = relocate::SLOTS[0] as usize;
+            flash[a..relocate::SLOTS[1] as usize].fill(0xFF);
+            flash[a..a + 16].copy_from_slice(&relocate::head(sfx.len() as u32, 1, 13, true));
+            flash[a + 16..a + 16 + sfx.len()].copy_from_slice(&sfx);
+        }
+    }
+    // SLOPPY_DEMO_FLASH_IN=FILE: a whole 1 MiB flash (a unit's dump, or SLOPPY_DEMO_FLASH_OUT's) instead of the above.
+    if let Ok(p) = std::env::var("SLOPPY_DEMO_FLASH_IN") {
+        flash = std::fs::read(p).expect("flash in");
+        assert_eq!(flash.len(), 0x10_0000, "SLOPPY_DEMO_FLASH_IN: not 1 MiB");
     }
     let mut previews = HashMap::new();
     for e in std::fs::read_dir(serve).expect("serve").flatten() {
@@ -1092,6 +1147,7 @@ fn main() {
             due_us: None,
             held: None,
             flash,
+            ops: vec![],
             server: Server::new(serve),
             to_unit: VecDeque::new(),
             to_server: VecDeque::new(),

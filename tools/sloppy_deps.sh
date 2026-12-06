@@ -21,7 +21,7 @@ export SMOLTCP_IFACE_MAX_ADDR_COUNT=1 SMOLTCP_IFACE_NEIGHBOR_CACHE_COUNT=4 SMOLT
 if [ "$mode" = pi32v2 ]; then
     rustc=$3 ar=$5
     CARGO_TARGET_DIR=$target_dir RUSTC_BOOTSTRAP=1 RUSTC=$rustc \
-    RUSTFLAGS="--sysroot $sysroot -Csymbol-mangling-version=v0 -Zunstable-options -Cpanic=immediate-abort -Cllvm-args=-inline-minsize-hint-threshold=50 -Clinker-plugin-lto -Cdebuginfo=0 --remap-path-prefix=$root=." \
+    RUSTFLAGS="--sysroot $sysroot -Csymbol-mangling-version=v0 -Zunstable-options -Cpanic=immediate-abort -Zlocation-detail=none -Cllvm-args=-inline-minsize-hint-threshold=50 -Clinker-plugin-lto -Cdebuginfo=0 --remap-path-prefix=$root=." \
         cargo build --quiet --release --offline --manifest-path "$manifest" --target pi32v2-unknown-none \
         ${SLOPPY_FEATURES:+--features "$SLOPPY_FEATURES"}
     release=$target_dir/pi32v2-unknown-none/release

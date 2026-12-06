@@ -56,10 +56,10 @@ struct Slot {
 
 const NO_SLOT: Slot = Slot { rec: u16::MAX, len: 0, used: 0 };
 /// This picker's version, for the About screen.
-const VERSION: &[u8] = b"SloppyLoops picker 0.13";
-const VERSION_SHORT: &[u8] = b"0.13";
+const VERSION: &[u8] = b"SloppyLoops picker 0.16";
+const VERSION_SHORT: &[u8] = b"0.16";
 /// This picker's version as the catalog's picker-fm1.sig counts them (0.9: 9): a higher one there is an update.
-pub const VERSION_NUM: u32 = 13;
+pub const VERSION_NUM: u32 = 16;
 /// A test build that never confirms itself: after its first screen it restarts as a crash would leave the unit to be
 /// switched on again (SLOPPY_NOCONFIRM=1: the trial start's fall back tested on a unit with nobody at it).
 const NOCONFIRM: bool = cfg!(sloppy_noconfirm);
@@ -139,6 +139,9 @@ struct Picker<'a> {
     kept: Option<(u32, u32)>,
     /// The settings a copy kept now starts with (the network that works and the catalog), for an update from Settings.
     keep_rec: [u8; config::SIZE],
+    /// Started to be kept (install=1: the web installer's settings): not kept yet before a firmware install, it is kept
+    /// first (keep_before_install).
+    want_keep: bool,
     /// The last install's clean-start erases, and its summary (test builds show it before the restart).
     cleaned: u32,
     summary: Line,
@@ -484,7 +487,7 @@ impl Picker<'_> {
         for i in from..self.dir.count {
             let r = self.dir.get(i);
             let refused = r.flags & dir::NOT_THIS_CHIP != 0 && self.jedec == catalog::JEDEC_UC25HQ80;
-            self.b.fits[i] = if refused { Fit::NotThisChip } else { Fit::Ok };
+            self.b.fits[i] = fit_of(refused, r.flags);
             let (len, sha) = (r.app_bytes, [r.app_sha[0], r.app_sha[1], r.app_sha[2], r.app_sha[3]]);
             if len == 0 || len > install::APP_END_MOST - install::APP_AT {
                 continue;
@@ -624,24 +627,33 @@ impl Picker<'_> {
     /// Carousel page c's records into out, in its order: how many. My Library: what's on this FM-1 now (from the app
     /// area's hash), then what was on it before (history.rs, newest first).
     fn cat_list(&self, c: dir::Cat, out: &mut [u16]) -> usize {
-        if c != dir::Cat::Library {
-            return self.dir.cat(c, out);
-        }
         let mut n = 0;
-        for i in 0..self.dir.count {
-            if self.b.fits[i] == Fit::Installed && n < out.len() {
-                out[n] = i as u16;
-                n += 1;
+        if c == dir::Cat::Library {
+            for i in 0..self.dir.count {
+                if self.b.fits[i] == Fit::Installed && n < out.len() {
+                    out[n] = i as u16;
+                    n += 1;
+                }
+            }
+            for k in 1..history::count(&self.hist) {
+                let (id, _) = history::entry(&self.hist, k);
+                if let Some(i) = self.dir.find(id).filter(|&i| self.b.fits[i] != Fit::Installed && n < out.len() && !out[..n].contains(&(i as u16))) {
+                    out[n] = i as u16;
+                    n += 1;
+                }
+            }
+        } else {
+            n = self.dir.cat(c, out);
+        }
+        // Identify-only records (no package: image_bytes 0) are never listed or offered.
+        let mut k = 0;
+        for j in 0..n {
+            if self.dir.get(usize::from(out[j])).image_kib != 0 {
+                out[k] = out[j];
+                k += 1;
             }
         }
-        for k in 1..history::count(&self.hist) {
-            let (id, _) = history::entry(&self.hist, k);
-            if let Some(i) = self.dir.find(id).filter(|&i| self.b.fits[i] != Fit::Installed && n < out.len() && !out[..n].contains(&(i as u16))) {
-                out[n] = i as u16;
-                n += 1;
-            }
-        }
-        n
+        k
     }
 
     /// The store's home: one big carousel. SELECT moves along the page's firmwares, PRESET (or OCT-/OCT+)
@@ -1026,9 +1038,9 @@ impl Picker<'_> {
         self.list_drawn = None;
         self.b.info_len = 0;
         self.scroll = 0;
-        // Clean start on by default over another firmware (or one the catalog doesn't know): its saved data can crash
-        // the new one (docs/WEB-INSTALLER.md, "Install over another firmware").
-        self.clean = self.installed() != Some(i);
+        // Clean start off by default (store policy rule 3: never write into a firmware's data unasked): on only when
+        // chosen here or forced by the manifest (one()), and then asked first (confirm_clean).
+        self.clean = false;
         log!("open ", self.dir.get(i).id);
         self.load_thumb(i, &[]);
         // Its sound first, as the page opens (a key stops it; once a visit), then its credits (they hold the clip's
@@ -1117,17 +1129,31 @@ impl Picker<'_> {
         let url = self.url(b"picker-fm1", b".sig");
         let Ok(n) = fetch_into(&mut self.net, &mut self.link, url.text(), &mut self.b.info) else {
             log!("picker: no picker-fm1.sig in this catalog");
+            if stored.is_none() {
+                self.metric(b"selfinstall", b"", b"nosig", None, true);
+            }
             return false;
         };
         let Some(p) = catalog::open(&self.b.info[..n], sig::keys(), sig::verify).ok().and_then(selfinstall::Package::parse) else {
             log!("picker: picker-fm1.sig doesn't check");
+            if stored.is_none() {
+                self.metric(b"selfinstall", b"", b"sig", None, true);
+            }
             return false;
         };
         let mut sha = [0u8; 32];
         sha.copy_from_slice(p.sha256);
         let (version, bytes, record_at) = (p.version, p.bytes, p.record_at);
         log!("picker: kept ", if stored.is_some() { "yes" } else { "no" }, ", this ", VERSION_NUM, ", catalog's ", version);
-        let update = stored.is_some();
+        // Started from RAM (/get, run-ram, a page) over a copy of ours: that copy is the cache to refill, not this
+        // picker. Older than the catalog's: kept again as a first keep is (confirmed, no restart), over it if no other
+        // slot is blank or ours. Else nothing (never the rollout, which measures against this picker's version).
+        let old = stored.filter(|_| from_slot().is_none()).map(|i| relocate::stored(&mut Unit, relocate::SLOTS[i]).map_or(0, |s| u32::from(s.version)));
+        if old.is_some_and(|o| version <= o) {
+            log!("picker: from RAM, the kept copy is ", old.unwrap_or(0));
+            return false;
+        }
+        let update = stored.is_some() && old.is_none();
         if update {
             if let Err(w) = self.rollout(version, bytes, stored, manual) {
                 log!("update: not now: ", rollout_word(w));
@@ -1202,8 +1228,8 @@ impl Picker<'_> {
             Err(Failed(words, code)) => {
                 log!("picker: not kept: ", code);
                 light(Screen::Failed);
-                self.metric(if update { b"update" } else { b"selfinstall" }, b"", b"fail", None, true);
-                screens::message(self.canvas, b"Not kept", words, b"Your FM-1 is as it was.", RED);
+                self.metric(if update { b"update" } else { b"selfinstall" }, b"", keep_why(code), None, true);
+                screens::message(self.canvas, b"Not kept", words, if code == 3311 { BACK } else { b"Your FM-1 is as it was." }, RED);
             }
         }
         show(self.canvas);
@@ -1225,7 +1251,8 @@ impl Picker<'_> {
             .ok()
             .and_then(|n| catalog::open(&self.b.info[..n], sig::keys(), sig::verify).ok().and_then(rollout::Rollout::parse));
         let mut writes = [(0u32, 0u32); catalog::FOOTPRINT_MOST + catalog::EXTENTS_MOST + 1];
-        let fallback = self.firmware_writes(&mut writes).is_ok_and(|nw| selfinstall::free_slot(&writes[..nw], bytes, stored).is_some());
+        let fallback = self.firmware_writes(&mut writes)
+            .is_ok_and(|nw| selfinstall::free_slot_where(&writes[..nw], bytes, stored, |i| relocate::takes(&mut Unit, i)).is_some());
         let place = rollout::bucket(&hw::unit_id(), version);
         log!("update: ", version, " roll ", if let Some(r) = roll { u32::from(r.permille) } else { 9999 }, " place ", u32::from(place),
             " early ", u32::from(prefs.early || manual), " fallback ", u32::from(fallback));
@@ -1313,8 +1340,11 @@ impl Picker<'_> {
             log!("picker: copies: one on trial, left as they are");
             return;
         }
-        if let (Some(k), Some((_, scratch, _, _))) = (from_slot(), arena_sectors(&mut self.b.arena)) {
-            if relocate::retire_other(&mut Unit, k, scratch) {
+        // From RAM with install=1 (/get, clean start): the copy the bootloader starts is the one kept; an older
+        // copy of ours in the other slot goes too (retire_other: only what owned() proves ours), so nothing older starts.
+        if let Some((_, scratch, _, _)) = arena_sectors(&mut self.b.arena) {
+            let k = from_slot().or_else(|| if self.want_keep { relocate::active(&mut Unit, scratch) } else { None });
+            if k.is_some_and(|k| relocate::retire_other(&mut Unit, k, scratch)) {
                 log!("picker: the copy before this one (or a failed one) erased");
             }
         }
@@ -1377,6 +1407,99 @@ impl Picker<'_> {
         }
     }
 
+    /// Started from a page to be kept (install=1) and not kept yet (the keep after the catalog found no
+    /// picker-fm1, a damaged download, or no room beside the firmware on the unit; one the catalog doesn't know, or
+    /// one on a page not loaded yet, counts as writing all of VM): kept now, before a firmware goes on, beside the
+    /// flash THAT firmware writes (its signed manifest; the install keeps the slot, its clean start leaves it alone).
+    /// Without it the unit would come back from the install with no stored picker: no splash, no SloppyLoops in the
+    /// PLAY menu. Still not kept: said plainly; PLAY tries again, a 3 s hold installs anyway, REC stops (false).
+    fn keep_before_install(&mut self, i: usize) -> bool {
+        if DRY || !self.want_keep || from_slot().is_some() || self.kept.is_some() {
+            return true;
+        }
+        if arena_sectors(&mut self.b.arena).is_some_and(|(_, scratch, _, _)| kept_copy(scratch).is_some()) {
+            return true;
+        }
+        // Its metrics apart from the keep after the catalog's (why=pre: kept here; pre-<why>: not, once).
+        let mut told = false;
+        loop {
+            let t0 = ms();
+            let why = match self.keep_for(i) {
+                Ok(slot) => {
+                    log!("picker: kept in ", Hex(relocate::SLOTS[slot], 5), " (before the install)");
+                    self.metric(b"selfinstall", b"", b"pre", Some(ms().wrapping_sub(t0) / 1000), false);
+                    return true;
+                }
+                Err(Failed(_, code)) => {
+                    log!("picker: not kept: ", code);
+                    keep_why(code)
+                }
+            };
+            if !told {
+                told = true;
+                let mut l = Line::new();
+                l.put(b"pre-").put(why);
+                self.metric(b"selfinstall", b"", l.text(), None, true);
+            }
+            self.list_drawn = None;
+            // 3302: no slot beside the flash THIS firmware writes (a no-room firmware): retrying can't keep it, and it
+            // goes on only from the no-room screen (PLAY: install, the store goes; REC: back), never by a hold.
+            // 3311: a firmware's data where the store would go: refused (nothing written), said, then the same screen.
+            if why == b"foreign" {
+                screens::message(self.canvas, b"Not kept", FOREIGN.0, BACK, RED);
+                show(self.canvas);
+                light(Screen::Failed);
+                any_key(8_000);
+            }
+            if why == b"room" || why == b"foreign" {
+                let Ok(e) = self.chosen(i) else { return false };
+                if !confirm_no_room(self.canvas, e.name.text()) {
+                    return false;
+                }
+                log!("picker: install without it");
+                return true;
+            }
+            match not_kept_yet(self.canvas, &mut self.keys) {
+                NotKept::Again => {}
+                NotKept::Anyway => {
+                    log!("picker: install without it");
+                    return true;
+                }
+                NotKept::Stop => return false,
+            }
+        }
+    }
+
+    /// The catalog's picker kept beside the flash firmware i writes (keep_before_install): the slot.
+    fn keep_for(&mut self, i: usize) -> Result<usize, Failed> {
+        if self.keep_rec[..8] != config::MAGIC[..] {
+            return Err(Failed(b"No settings to keep it with", 3308));
+        }
+        let e = self.chosen(i)?;
+        let n = self.manifest(&e)?;
+        let mut writes = [(0u32, 0u32); catalog::FOOTPRINT_MOST + catalog::EXTENTS_MOST + 1];
+        let nw = catalog::open(&self.b.arena[..n], sig::keys(), sig::verify)
+            .and_then(Manifest::parse)
+            .map(|m| m.writes(&mut writes))
+            .map_err(|_| Failed(b"The firmware's files don't match", 3301))?;
+        let url = self.url(b"picker-fm1", b".sig");
+        self.forget_arena_thumbs();
+        let n = fetch_into(&mut self.net, &mut self.link, url.text(), &mut self.b.info).map_err(|_| Failed(b"The download stopped", 3309))?;
+        let p = catalog::open(&self.b.info[..n], sig::keys(), sig::verify)
+            .ok()
+            .and_then(selfinstall::Package::parse)
+            .ok_or(Failed(b"The download was damaged", 3310))?;
+        let mut sha = [0u8; 32];
+        sha.copy_from_slice(p.sha256);
+        let (version, bytes, record_at) = (p.version, p.bytes, p.record_at);
+        let p = selfinstall::Package { version, bytes, record_at, sha256: &sha };
+        let keep = self.keep_rec;
+        light(Screen::Busy);
+        screens::work(self.canvas, b"Keeping SloppyLoops", b"First, before the firmware...", 0, 0, BLUE);
+        show(self.canvas);
+        self.self_install_beside(&p, None, &keep, &writes[..nw])
+    }
+
     /// The catalog's picker into a free slot (an update: another than `stored`'s, which stays to fall back on): the slot.
     fn self_install(&mut self, p: &selfinstall::Package, stored: Option<usize>, keep: &[u8; config::SIZE]) -> Result<usize, Failed> {
         // Where the firmware on the unit keeps its data: its manifest's writes (unknown: all of it, and no slot).
@@ -1385,11 +1508,21 @@ impl Picker<'_> {
         screens::work(self.canvas, b"Keeping SloppyLoops", b"Looking for room...", 0, 0, BLUE);
         show(self.canvas);
         let nw = self.firmware_writes(&mut writes)?;
+        self.self_install_beside(p, stored, keep, &writes[..nw])
+    }
+
+    /// self_install with the flash a firmware writes given (`writes`: the one on the unit, or the one about to go on).
+    fn self_install_beside(&mut self, p: &selfinstall::Package, stored: Option<usize>, keep: &[u8; config::SIZE], writes: &[(u32, u32)]) -> Result<usize, Failed> {
+        let nw = writes.len();
         // An update into another slot, the old copy kept to fall back on; with none free, a stable release only
         // (rollout.rs NoFallback), into the running copy's own slot.
-        let slot = selfinstall::free_slot(&writes[..nw], p.bytes, stored).or_else(|| stored.and_then(|_| selfinstall::free_slot(&writes[..nw], p.bytes, None)));
+        // Only a slot whose flash is blank or ours (store policy rule 3); room by the writes but a firmware's data
+        // there: refused (3311), nothing written.
+        let free = |except, ok: &mut dyn FnMut(usize) -> bool| selfinstall::free_slot_where(&writes[..nw], p.bytes, except, ok);
+        let any = free(stored, &mut |_| true).or_else(|| stored.and_then(|_| free(None, &mut |_| true)));
+        let slot = free(stored, &mut |i| relocate::takes(&mut Unit, i)).or_else(|| stored.and_then(|_| free(None, &mut |i| relocate::takes(&mut Unit, i))));
         let Some(slot) = slot else {
-            return Err(Failed(b"No room next to this firmware", 3302));
+            return Err(if any.is_some() { FOREIGN } else { Failed(b"No room next to this firmware", 3302) });
         };
         log!("picker: into ", Hex(relocate::SLOTS[slot], 5), if DRY { " (test: nothing written)" } else { "" });
         let url = self.url(b"picker-fm1", b".bin");
@@ -1397,11 +1530,11 @@ impl Picker<'_> {
         let Some((_, sector, first, scratch)) = arena_sectors(&mut self.b.arena) else {
             return Err(Failed(b"Out of memory", 3303));
         };
-        // An update's copy on trial, one generation newer; a self-install's (this very picker) confirmed.
+        // An update's copy on trial, one generation newer; a self-install's (this very picker; from RAM also over an older copy) confirmed.
         let generation = relocate::next_generation(&mut Unit);
         let mut w = selfinstall::Writer::new(p, slot, keep, &mut Unit, sector, first, scratch, DRY)
-            .map_err(|_| Failed(b"The FM-1's memory didn't take it", 3304))?
-            .head(generation, stored.is_none());
+            .map_err(|e| if e == selfinstall::Error::Foreign { FOREIGN } else { Failed(b"The FM-1's memory didn't take it", 3304) })?
+            .head(generation, stored.is_none() || from_slot().is_none());
         let mut failed = false;
         let (canvas, total) = (&mut *self.canvas, p.bytes);
         let mut got = 0u32;
@@ -1426,6 +1559,7 @@ impl Picker<'_> {
         w.finish(&mut Unit).map_err(|e| match e {
             selfinstall::Error::Image => Failed(b"The download was damaged", 3306),
             selfinstall::Error::Flash => Failed(b"The FM-1's memory didn't take it", 3307),
+            selfinstall::Error::Foreign => FOREIGN,
         })?;
         let new = (relocate::SLOTS[slot], p.bytes - relocate::HEAD);
         // An update: the old copy's history, kept network and boot settings beside the new one. Only a
@@ -1565,6 +1699,9 @@ impl Picker<'_> {
     /// Checks (dry run) or installs record i, then restarts into it (install): a note for its page if it didn't.
     fn install(&mut self, i: usize) -> (&'static [u8], u16) {
         self.list_drawn = None;
+        if !self.keep_before_install(i) {
+            return (b"Not installed: nothing changed", RED);
+        }
         self.cleaned = 0;
         self.install_t0 = ms();
         match self.one(i) {
@@ -1709,11 +1846,18 @@ impl Picker<'_> {
         if !install::allowed(&m) {
             return Err(Failed(install::Error::Range.words(), install::Error::Range.code()));
         }
-        // Known to crash on what's installed unless it starts clean: said, and turned on, before anything is written.
-        if !self.clean && install::clean_forced(&m, known.then(|| now.text())) {
+        // A clean start (chosen on the page, or forced: known to crash on what's installed without it) erases the
+        // current firmware's saved data: one screen says so before anything is written. REC: back, nothing written.
+        if install::clean_forced(&m, known.then(|| now.text())) {
             self.clean = true;
-            return Err(Failed(b"It needs a clean start: hold PLAY again", 3030));
         }
+        if self.clean && !DRY && !confirm_clean(self.canvas, e.name.text()) {
+            return Err(Failed(b"Not installed: nothing changed", 3030));
+        }
+        // Boot v2: a copy on trial that has been up long enough to start an install has started. Confirm it before
+        // this install writes and resets: a clean start can take the copy before it (its fall back) away, and a reset
+        // must never leave a trial copy behind that then fails with nothing to fall back to (trial_path_host.rs).
+        confirm_before_install();
         // The picker's copy in flash, out of this firmware's way first.
         let mut writes = [(0u32, 0u32); catalog::FOOTPRINT_MOST + catalog::EXTENTS_MOST + 1];
         let nw = m.writes(&mut writes);
@@ -1738,11 +1882,15 @@ impl Picker<'_> {
                 log!("picker: no free slot (in ", Hex(relocate::SLOTS[s], 5), ")");
                 keep = None;
                 if !DRY {
-                    if !confirm_no_room(self.canvas, &mut self.keys, e.name.text()) {
+                    if !confirm_no_room(self.canvas, e.name.text()) {
                         return Err(Failed(b"Not installed: nothing changed", 3022));
                     }
                     relocate::erase_all(&mut Unit).map_err(|_| Failed(b"Couldn't make room for it", 3023))?;
                     log!("picker: its slots erased");
+                    // No copy any more: nothing (the history) is written beside where it was (that is the new
+                    // firmware's flash now).
+                    self.kept = None;
+                    usb().kept_copy = false;
                 }
             }
         }
@@ -1951,10 +2099,69 @@ impl Picker<'_> {
     }
 }
 
-/// The firmware needs the picker's space: said plainly, and only a long hold (3 s) of PLAY goes on.
-fn confirm_no_room(c: &mut Canvas, k: &mut Keys, name: &[u8]) -> bool {
-    screens::message(c, name, b"It needs the room this picker is kept in;", b"the picker can come back from the website", ORANGE);
-    c.bar(b"Hold PLAY 3 s to go on, REC: stop", ORANGE, b"");
+/// How a record stands before the app area is matched: refused by this unit's chip first, then no picker room.
+fn fit_of(refused: bool, flags: u8) -> Fit {
+    if refused {
+        Fit::NotThisChip
+    } else if flags & dir::NO_PICKER_ROOM != 0 {
+        Fit::NoRoom
+    } else {
+        Fit::Ok
+    }
+}
+
+/// The firmware needs the picker's space (relocate::Plan::NoRoom): one clear screen (store policy, picker 0.16),
+/// "Installing it removes the store. Back any time: sloppyloops.io/get". PLAY installs (true); REC, or a minute with
+/// no key, goes back (false): nothing written. A fresh press only: PLAY still held from the Install hold isn't one.
+fn confirm_no_room(c: &mut Canvas, name: &[u8]) -> bool {
+    screens::no_room(c, name);
+    confirmed(c)
+}
+
+/// A clean start (install.rs `clean`) about to erase the current firmware's saved data (store policy rule 3): PLAY
+/// goes on, REC (or a minute with no key) back, nothing written.
+fn confirm_clean(c: &mut Canvas, name: &[u8]) -> bool {
+    screens::clean_start(c, name);
+    confirmed(c)
+}
+
+fn confirmed(c: &mut Canvas) -> bool {
+    show(c);
+    light(Screen::Confirm);
+    ask(60_000)
+}
+
+/// A keep refused (store policy rule 3): a firmware's data where the store would go; nothing written.
+const FOREIGN: Failed = Failed(b"This firmware's data is there.", 3311);
+/// The way back, always.
+const BACK: &[u8] = b"Back any time: sloppyloops.io/get";
+
+/// Why SloppyLoops wasn't kept, for the selfinstall metric's why.
+fn keep_why(code: u32) -> &'static [u8] {
+    match code {
+        3302 => b"room",
+        3305 | 3309 => b"net",
+        3306 | 3310 => b"image",
+        3304 | 3307 => b"flash",
+        3303 => b"mem",
+        3308 => b"rec",
+        3311 => b"foreign",
+        _ => b"other",
+    }
+}
+
+/// What to do with SloppyLoops not kept before an install (not_kept_yet).
+enum NotKept {
+    Again,
+    Anyway,
+    Stop,
+}
+
+/// SloppyLoops isn't kept on the unit yet and a firmware is about to go on: said plainly. PLAY: keep it again; PLAY held
+/// 3 s: install anyway (the FM-1 then starts without SloppyLoops; /get brings it back); REC: stop, nothing changed.
+fn not_kept_yet(c: &mut Canvas, k: &mut Keys) -> NotKept {
+    screens::message(c, b"Not kept yet", b"SloppyLoops isn't kept yet.", b"An install now leaves it off.", ORANGE);
+    screens::ask_bar(c, b"PLAY: keep it first   REC: stop", ORANGE, b"Hold PLAY 3 s: install without it");
     show(c);
     light(Screen::Confirm);
     loop {
@@ -1962,20 +2169,20 @@ fn confirm_no_room(c: &mut Canvas, k: &mut Keys, name: &[u8]) -> bool {
         feed();
         hw::scan(k);
         if k.buttons_pressed & keys::REC != 0 {
-            return false;
+            return NotKept::Stop;
         }
         if k.buttons_pressed & keys::PLAY != 0 {
             let t0 = ms();
             light(Screen::Holding);
             while k.buttons & keys::PLAY != 0 {
                 if ms().wrapping_sub(t0) >= 3 * HOLD_MS {
-                    return true;
+                    return NotKept::Anyway;
                 }
                 hal_delay_us(POLL_US);
                 feed();
                 hw::scan(k);
             }
-            light(Screen::Confirm);
+            return NotKept::Again;
         }
     }
 }
@@ -2107,6 +2314,23 @@ fn confirm_tick() {
     let ok = relocate::confirm(&mut Unit, k);
     CONFIRMED_NOW.store(ok, Relaxed);
     log!("boot: confirmed: ", if ok { "yes" } else { "NO (the flash didn't take it)" }, " after ", ms().wrapping_sub(STARTED_MS.load(Relaxed)), " ms");
+}
+
+/// The running copy, confirmed before a firmware install writes and resets. A copy on trial that got as far as an
+/// install has started up; confirming it here means a reset can't leave it on trial, and the install's clean start
+/// (which can take the copy before it, the fall back, away) can't leave a trial copy with nothing to fall back to.
+fn confirm_before_install() {
+    if DRY || hw::flash().is_none() {
+        return;
+    }
+    let Some(k) = from_slot() else { return };
+    if !relocate::stored(&mut Unit, relocate::SLOTS[k]).is_some_and(|s| s.trial) {
+        return;
+    }
+    ON_TRIAL.store(false, Relaxed);
+    let ok = relocate::confirm(&mut Unit, k);
+    CONFIRMED_NOW.store(ok, Relaxed);
+    log!("boot: on trial, confirmed before the install: ", if ok { "yes" } else { "NO (the flash didn't take it)" });
 }
 
 /// The settings without `then=` (a test's restart into the kept copy happens once).
@@ -2924,8 +3148,8 @@ pub fn run(c: &'static mut Canvas, b: &'static mut Bufs, storage: &'static mut S
     let mut p = Picker { canvas: c, keys: Keys::default(), net, link, b, dir: Dir::new(dir_buf), base, index_url, pages: 0, loaded: 0, hashed: false,
         page_sha: [[0; 32]; catalog::PAGES_MOST], grew: false, app_hashes: [(0, [0; 4]); 8], hashes_kept: 0,
         snaps: core::array::from_fn(|_| sha256::Sha256::new()), snapped: 0, last_input: 0, list_drawn: None, thumb_came: None,
-        go_home: false, scroll: 0, ssid, ip: lease.ip, serial: 0, pending_metric: Line::new(), install_t0: 0, cleaned: 0, summary: Line::new(), hist, kept, keep_rec: [0; config::SIZE],
-        jedec, chip_key, thumbs: [NO_SLOT; THUMBS], tick: 0, thumb_hits: 0, thumb_fetches: 0, key_at: None, clean: true,
+        go_home: false, scroll: 0, ssid, ip: lease.ip, serial: 0, pending_metric: Line::new(), install_t0: 0, cleaned: 0, summary: Line::new(), hist, kept, keep_rec: [0; config::SIZE], want_keep: cfg.install == b"1",
+        jedec, chip_key, thumbs: [NO_SLOT; THUMBS], tick: 0, thumb_hits: 0, thumb_fetches: 0, key_at: None, clean: false,
         sound: screens::Sound::None, sound_drawn: 0, thumb_failed: [(u16::MAX, 0); 4], thumb_failed_k: 0 };
     let code = 'done: {
         loop {

@@ -197,9 +197,8 @@ fn draw_all(c: &mut Canvas, v: &V, dir_: &str, tag: &str, info: &dyn Fn(usize) -
     let cant = (0..d.count).find(|&i| v.fits[i] == Fit::NotThisChip).unwrap_or(2);
     let inst = (0..d.count).find(|&i| v.fits[i] == Fit::Installed).unwrap_or(4.min(d.count - 1));
     for (name, i, fit, held, note) in [("detail", hero, v.fits[hero], 0, &b""[..]), ("detail-loading", 1, v.fits[1], 0, &b""[..]),
-        ("detail-cant-save", cant, Fit::NotThisChip, 0, &b""[..]), ("detail-hold", 3, v.fits[3], 60, &b""[..]),
-        ("detail-installed", inst, Fit::Installed, 0, &b"Dry run done: nothing written"[..]),
-        ("detail-clean-needed", hero, Fit::Ok, 0, &b"Needs a clean start: hold again"[..])]
+        ("detail-cant-save", cant, Fit::NotThisChip, 0, &b""[..]), ("detail-removes", hero, Fit::NoRoom, 0, &b""[..]), ("detail-hold", 3, v.fits[3], 60, &b""[..]),
+        ("detail-installed", inst, Fit::Installed, 0, &b"Dry run done: nothing written"[..])]
     {
         let t = Instant::now();
         let r = d.get(i);
@@ -224,6 +223,16 @@ fn draw_all(c: &mut Canvas, v: &V, dir_: &str, tag: &str, info: &dyn Fn(usize) -
     let t = Instant::now();
     screens::message(c, b"Stopped", b"A sector didn't match its signed hash", b"Run the picker again to finish", RED);
     shot(c, "stopped", t, &mut times);
+    let t = Instant::now();
+    screens::no_room(c, b"AETHER-FM1");
+    shot(c, "no-room", t, &mut times);
+    let t = Instant::now();
+    screens::clean_start(c, b"CHORALROOT");
+    shot(c, "clean-start", t, &mut times);
+    // The refused keep (store policy rule 3: a firmware's data where the store would go).
+    let t = Instant::now();
+    screens::message(c, b"Not kept", b"This firmware's data is there.", b"Back any time: sloppyloops.io/get", RED);
+    shot(c, "not-kept-foreign", t, &mut times);
     // Every way the WiFi or the catalog can fail, on its problem screen (why.rs).
     for code in 1..=why::Why::BadList as u8 {
         // Safety: every value up to BadList is a Why (repr(u8)).

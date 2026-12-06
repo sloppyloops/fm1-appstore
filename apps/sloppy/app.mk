@@ -94,6 +94,10 @@ build/host/sloppy_host: tests/sloppy_host.rs $(filter-out apps/sloppy/screens.rs
 build/host/sloppy_release_host: tests/sloppy_host.rs $(filter-out apps/sloppy/screens.rs apps/sloppy/main.rs,$(wildcard apps/sloppy/*.rs)) apps/sloppy/catalog_key.bin $(SLOPPY_HOST_DEPS)/stamp Makefile
 	@mkdir -p $(@D)
 	$(HOST_RUSTC) $(HOST_FLAGS) --cfg sloppy_release --extern smoltcp=$(SLOPPY_HOST_DEPS)/libsmoltcp.rlib --extern salty=$(SLOPPY_HOST_DEPS)/libsalty.rlib -L dependency=$(SLOPPY_HOST_DEPS) $< -o $@
+# No-room checks: every catalog firmware's relocate::plan against the index's flag bit 2 (sloppy_noroom_host SERVE_DIR).
+build/host/sloppy_noroom_host: tests/sloppy_noroom_host.rs $(filter-out apps/sloppy/screens.rs apps/sloppy/main.rs,$(wildcard apps/sloppy/*.rs)) apps/sloppy/catalog_key.bin $(SLOPPY_HOST_DEPS)/stamp Makefile
+	@mkdir -p $(@D)
+	$(HOST_RUSTC) $(HOST_FLAGS) --extern smoltcp=$(SLOPPY_HOST_DEPS)/libsmoltcp.rlib --extern salty=$(SLOPPY_HOST_DEPS)/libsalty.rlib -L dependency=$(SLOPPY_HOST_DEPS) $< -o $@
 # The demo recording (tools/sloppy_demo.py): picker.rs itself on a simulated unit, as the default build (no sound);
 # sloppy_demo_audio_host: the same with sound previews (SLOPPY_AUDIO=1), for their tests.
 build/host/sloppy_demo_host: tests/sloppy_demo_host.rs $(wildcard apps/sloppy/*.rs) apps/sloppy/catalog_key.bin $(SLOPPY_HOST_DEPS)/stamp build/host/libkit.rlib Makefile
@@ -102,7 +106,7 @@ build/host/sloppy_demo_host: tests/sloppy_demo_host.rs $(wildcard apps/sloppy/*.
 build/host/sloppy_demo_audio_host: tests/sloppy_demo_host.rs $(wildcard apps/sloppy/*.rs) apps/sloppy/catalog_key.bin $(SLOPPY_HOST_DEPS)/stamp build/host/libkit.rlib Makefile
 	@mkdir -p $(@D)
 	$(HOST_RUSTC) $(HOST_FLAGS) -C opt-level=2 --cfg sloppy_audio --cfg sloppy_keys --extern kit=build/host/libkit.rlib -L build/host --extern smoltcp=$(SLOPPY_HOST_DEPS)/libsmoltcp.rlib --extern salty=$(SLOPPY_HOST_DEPS)/libsalty.rlib -L dependency=$(SLOPPY_HOST_DEPS) $< -o $@
-APP_TESTS += tests/sloppy_bootv2_test.py tests/sloppy_test.py tests/sloppy_screens_test.py tests/sloppy_demo_test.py tests/sloppy_lights_test.py tests/sloppy_wifi_usb_test.py
+APP_TESTS += tests/sloppy_bootv2_test.py tests/sloppy_test.py tests/sloppy_screens_test.py tests/sloppy_demo_test.py tests/sloppy_noroom_test.py tests/trial_path_test.py tests/sloppy_lights_test.py tests/sloppy_wifi_usb_test.py tests/sloppy_keep_test.py tests/sloppy_felucca_test.py tests/sloppy_clean_test.py tests/sloppy_keep016_test.py tests/sloppy_identify_only_test.py
 sloppy_LICENSES := LICENSES/Apache-2.0.txt
 
 # The self-extracting picker (apps/sloppy/sfx): build/fm1/sloppy-sfx.app and build/fm1/sloppy-dry-sfx.app, each a stub

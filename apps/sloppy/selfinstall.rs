@@ -47,6 +47,11 @@ impl<'a> Package<'a> {
 /// The slot (B first, then A) a copy of `bytes` (head and app) fits in: whole, clear of `ranges` (the installed firmware's
 /// writes) and of what no slot may meet, and not `except` (the copy being updated).
 pub fn free_slot(ranges: &[(u32, u32)], bytes: u32, except: Option<usize>) -> Option<usize> {
+    free_slot_where(ranges, bytes, except, |_| true)
+}
+
+/// free_slot, of the slots `ok` takes (picker.rs: its first sector blank or ours, relocate::claimable).
+pub fn free_slot_where(ranges: &[(u32, u32)], bytes: u32, except: Option<usize>, mut ok: impl FnMut(usize) -> bool) -> Option<usize> {
     let n = relocate::footprint(bytes - HEAD);
     // Slot B first: fewer firmwares write it at boot (flashwrites.json); a second copy goes in A (relocate::heal).
     (0..SLOTS.len()).rev().find(|&i| {
@@ -55,6 +60,7 @@ pub fn free_slot(ranges: &[(u32, u32)], bytes: u32, except: Option<usize>) -> Op
             && !relocate::overlaps(SLOTS[i], n, ranges)
             && !relocate::overlaps(SLOTS[i], n, &[OFF_LIMITS])
             && except.is_none_or(|e| !relocate::overlaps(SLOTS[i], n, &[(SLOTS[e], SLOT_SIZE)]))
+            && ok(i)
     })
 }
 
@@ -64,6 +70,9 @@ pub enum Error {
     Image,
     /// Erase, program or read failed, or the copy doesn't check as the bootloader checks it.
     Flash,
+    /// A sector of the slot holds what isn't ours (a firmware's data, relocate::claimable): not written; the sectors
+    /// this copy had written into blank flash are erased again, the head never written.
+    Foreign,
 }
 
 /// One self-install or update, fed the image as it comes.
@@ -83,6 +92,10 @@ pub struct Writer<'a, 'p> {
     dry: bool,
     /// The head written: generation, version, confirmed (`head`).
     head: (u16, u16, bool),
+    /// What relocate::owned proved ours in the slot before anything was written, and the sectors that were blank and
+    /// written since (bit k: sector k), to erase again if a later sector turns out not to be ours.
+    own: u32,
+    fresh: u32,
 }
 
 impl<'a, 'p> Writer<'a, 'p> {
@@ -92,10 +105,20 @@ impl<'a, 'p> Writer<'a, 'p> {
     pub fn new(p: &'a Package<'p>, slot: usize, record: &'a [u8; RECORD], flash: &mut impl Nor, sector: &'a mut [u8; SECTOR],
         first: &'a mut [u8; SECTOR], scratch: &'a mut [u8; SECTOR], dry: bool) -> Result<Writer<'a, 'p>, Error> {
         let base = SLOTS[slot];
+        // Blank or ours, before the first write (store policy rule 3): a copy that checks in full, or blank flash.
+        let own = relocate::owned(flash, slot);
+        if relocate::claimable(flash, base, None, own) == relocate::Claim::Foreign {
+            return Err(Error::Foreign);
+        }
+        // Over a copy of ours: its ledger first (relocate::ledger), so a cut from here on leaves the slot ours.
+        if !dry && own > 0 {
+            let _ = relocate::ledger(flash, base, own, scratch);
+        }
         if !dry && !flash.erase(base) {
             return Err(Error::Flash);
         }
-        Ok(Writer { p, base, record, sector, first, scratch, fill: 0, done: 0, sha: Sha256::new(), crc: 0, written: 0, dry, head: (1, p.version as u16, true) })
+        Ok(Writer { p, base, record, sector, first, scratch, fill: 0, done: 0, sha: Sha256::new(), crc: 0, written: 0, dry,
+            head: (1, p.version as u16, true), own, fresh: 0 })
     }
 
     /// The copy's head (relocate::head): its generation, and whether it's confirmed already. An update's is on trial,
@@ -153,9 +176,25 @@ impl<'a, 'p> Writer<'a, 'p> {
             // (After the hash: the signed image's own head is a placeholder.)
             let (g, v, c) = self.head;
             self.first[..HEAD as usize].copy_from_slice(&relocate::head(self.p.bytes - HEAD, g, v, c));
-        } else if !self.dry {
-            write(flash, self.base + at, &self.sector[..], &mut self.scratch[..])?;
-            self.written += 1;
+        } else {
+            // Each sector blank, ours, or already these very bytes (a keep a power cut stopped); else stop, and erase
+            // again what this copy wrote into blank flash: nothing of someone else's is ever touched.
+            match relocate::claimable(flash, self.base + at, Some(&self.sector[..]), self.own) {
+                relocate::Claim::Foreign => {
+                    for k in 0..32 {
+                        if self.fresh & 1 << k != 0 && !self.dry && !flash.erase(self.base + k * SECTOR as u32) {
+                            return Err(Error::Flash);
+                        }
+                    }
+                    return Err(Error::Foreign);
+                }
+                relocate::Claim::Blank => self.fresh |= 1 << (at / SECTOR as u32),
+                relocate::Claim::Ours => {}
+            }
+            if !self.dry {
+                write(flash, self.base + at, &self.sector[..], &mut self.scratch[..])?;
+                self.written += 1;
+            }
         }
         self.done += n as u32;
         self.fill = 0;

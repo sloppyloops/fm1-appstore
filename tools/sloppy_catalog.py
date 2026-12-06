@@ -27,6 +27,12 @@ RES_TYPE, RES_LO, RES_HI, RES_MELODEE = 101, 0x97000, 0xE0000, 0xCB000
 MAGIC_MELODEE, MAGIC_BASE = 0x3153524D, 0x31534552
 JEDEC_UC25HQ80 = 0xB36014
 FLAG_NOT_UC25HQ80 = 1
+# Index entry flags bit 2: no picker slot is free next to it (picker_slot None), so the list says it removes SloppyLoops.
+FLAG_NO_PICKER_ROOM = 4
+# Index entry flags bit 3: the store stays beside it (store policy 05-12: footprint measured and user-data ranges known
+# clear of the picker slots and keep sectors; build_full.py sets it from the reviewed table). Unreviewed firmwares get
+# `footprint unknown` (all of VM) instead, so the picker says installing them removes the store.
+FLAG_STORE_VERIFIED = 8
 # Firmwares known not to save, nor to start an update, on the newer flash chip (UC25HQ80, 0xB36014): built before
 # felucca-bsp knew it (Felucca's 1.8.2 notes). (family, last bad version)
 # by id prefix; versions compared as numbers. Felucca up to 1.8.2 counts, to be safe (its notes say 1.8.1 and earlier).
@@ -498,7 +504,9 @@ def index_body(entries, serial, created):
         body += pad(e['id'], 32) + pad(e['name'], 32) + pad(e['line'], 64) + pad(e['version'], 16)
         body += struct.pack('<II', e['image_bytes'], len(e['manifest'])) + hashlib.sha256(e['manifest']).digest()
         body += struct.pack('<I', len(e['app'])) + hashlib.sha256(e['app']).digest()
-        body += struct.pack('<I', FLAG_NOT_UC25HQ80 if JEDEC_UC25HQ80 in e.get('refused', ()) else 0)
+        body += struct.pack('<I', (FLAG_NOT_UC25HQ80 if JEDEC_UC25HQ80 in e.get('refused', ()) else 0)
+                            | (FLAG_NO_PICKER_ROOM if e.get('no_picker_room') else 0)
+                            | (FLAG_STORE_VERIFIED if e.get('store_verified') else 0))
         thumb, preview = e.get('thumb') or b'', e.get('preview') or b''
         media = (MEDIA_THUMB if thumb else 0) | (MEDIA_PREVIEW if preview else 0)
         body += pad(e.get('author', ''), 32) + struct.pack('<IHHII', e.get('tags', 0), e.get('rank', 0), media,

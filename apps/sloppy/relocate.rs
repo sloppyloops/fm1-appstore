@@ -134,6 +134,13 @@ pub fn read_keep(flash: &mut impl Nor, base: u32, size: u32, out: &mut [u8; SECT
 /// history programmed, read back. False if it failed (the sector may then hold neither).
 pub fn write_keep(flash: &mut impl Nor, base: u32, size: u32, img: &[u8; SECTOR]) -> bool {
     let Some(at) = keep_at(base, size) else { return false };
+    // Only beside a copy of `size` that checks in full, into a sector blank or ours (store policy rule 3): never a
+    // keep sector left where a copy was erased (that flash is the firmware's now).
+    let i = SLOTS.iter().position(|&b| b == base);
+    let own = i.map_or(0, |i| owned(flash, i));
+    if stored_size(flash, base) != Some(size) || own == 0 || claimable(flash, at, Some(&img[..]), own) == Claim::Foreign {
+        return false;
+    }
     if !flash.erase(at) {
         return false;
     }
@@ -195,16 +202,22 @@ pub fn carry_keep(flash: &mut impl Nor, from: (u32, u32), to: (u32, u32), buf: &
 }
 
 /// Whether the slot at `base` holds an app that the bootloader would run: head and app check (flashapp.rs
-/// `load_from`: APP1, board 0 or 1, format 1, CRC16 over all before the trailer), read a sector at a time.
-pub fn valid(flash: &mut impl Nor, base: u32, buf: &mut [u8; SECTOR]) -> bool {
+/// `load_from`: APP1, board 0 or 1, format 1, CRC16 over the WHOLE body before the trailer), read 256 B at a time
+/// (`_buf` is not needed). The only proof a copy is the picker's: a head alone proves nothing (Felucca report step 2).
+pub fn valid(flash: &mut impl Nor, base: u32, _buf: &mut [u8; SECTOR]) -> bool {
+    checks(flash, base)
+}
+
+fn checks(flash: &mut impl Nor, base: u32) -> bool {
     let Some(n) = stored_size(flash, base) else { return false };
     if span(n) > SLOT_SIZE {
         return false;
     }
     let (mut crc, mut at) = (0u16, 0u32);
     let body = n - 8;
+    let mut buf = [0u8; 256];
     while at < body {
-        let k = (SECTOR as u32).min(body - at) as usize;
+        let k = (buf.len() as u32).min(body - at) as usize;
         if !flash.read(base + HEAD + at, &mut buf[..k]) {
             return false;
         }
@@ -237,8 +250,9 @@ pub enum Plan {
     Stay(usize),
     /// Move from the active slot to a free one.
     Move { from: usize, to: usize },
-    /// No slot is free of the firmware: the picker's copies are erased first (only with a long hold), so the firmware
-    /// finds blank flash, as on a fresh unit; the picker comes back over USB later.
+    /// No slot is free of the firmware (or the free one holds a firmware's data): the picker's own copies are erased
+    /// first (only after PLAY on the no-room screen), so the firmware finds blank flash, as on a fresh unit; the
+    /// store comes back at sloppyloops.io/get.
     NoRoom(usize),
 }
 
@@ -252,8 +266,9 @@ pub fn plan(flash: &mut impl Nor, ranges: &[(u32, u32)], buf: &mut [u8; SECTOR])
     }
     // Another slot: free of the firmware, and not over the copy being moved.
     match (0..SLOTS.len()).find(|&i| i != from && fits(i) && !overlaps(SLOTS[i], n, &[(SLOTS[from], n)])) {
-        Some(to) => Plan::Move { from, to },
-        None => Plan::NoRoom(from),
+        // ...and blank or ours (a firmware's data there: no room, never written).
+        Some(to) if !foreign(flash, from, to, buf) => Plan::Move { from, to },
+        _ => Plan::NoRoom(from),
     }
 }
 
@@ -263,6 +278,8 @@ pub enum Error {
     Source,
     /// Erase, program or read failed, or the new copy doesn't check: the old one is left as it was.
     Flash,
+    /// The target holds what isn't ours (a firmware's data): nothing written.
+    Foreign,
 }
 
 /// Moves the stored picker from slot `from` to slot `to` (Plan::Move), as the module says. buf: a sector's room.
@@ -286,9 +303,10 @@ pub fn copy(flash: &mut impl Nor, from: usize, to: usize, buf: &mut [u8; SECTOR]
     if footprint(size) > SLOT_SIZE || overlaps(dst, footprint(size), &[(src, footprint(size))]) {
         return Err(Error::Flash);
     }
-    // The keep sector first (the library's history and the network chosen on the unit), if the source has one and
-    // the destination room: only a convenience, so a failure here doesn't stop the move.
-    let _ = carry_keep(flash, (src, size), (dst, size), buf);
+    // Every sector of the destination blank or ours, before anything is written (store policy rule 3).
+    if foreign(flash, from, to, buf) {
+        return Err(Error::Foreign);
+    }
     let used = HEAD + size;
     let mut at = 0;
     while at < n {
@@ -325,6 +343,9 @@ pub fn copy(flash: &mut impl Nor, from: usize, to: usize, buf: &mut [u8; SECTOR]
     if !flash.program(dst, &h) || !valid(flash, dst, buf) {
         return Err(Error::Flash);
     }
+    // The keep sector (the library's history and the network chosen on the unit), beside the copy that now checks:
+    // only a convenience, so a failure here doesn't stop the move.
+    let _ = carry_keep(flash, (src, size), (dst, size), buf);
     Ok(())
 }
 
@@ -337,35 +358,117 @@ pub fn copy(flash: &mut impl Nor, from: usize, to: usize, buf: &mut [u8; SECTOR]
 // blank and isn't the picker's (a firmware's saves) is never written or erased.
 
 /// Whether slot `to` holds anything that isn't ours, measured against the good copy in slot `from` (its footprint):
-/// each byte erased or the good copy's (blank, a copy of ours, or one a power cut left half written), or (the keep
-/// sector) a history or a settings record. A firmware's saves fail it at once.
+/// each sector [`claimable`], counting the good copy's own bytes as ours (a copy of it, or one a power cut left half
+/// written). A firmware's saves fail it at once.
 pub fn foreign(flash: &mut impl Nor, from: usize, to: usize, buf: &mut [u8; SECTOR]) -> bool {
     let Some(size) = stored_size(flash, SLOTS[from]) else { return true };
-    let n = footprint(size);
-    let mut other = [0u8; 256];
+    let own = owned(flash, to);
     let mut at = 0;
-    while at < n {
-        if !flash.read(SLOTS[to] + at, buf) {
-            return true;
-        }
-        let keep = at == span(size)
-            && (crate::history::valid(&buf[..]) || crate::config::parse(&buf[KEEP_SETTINGS..KEEP_PREVIOUS]).is_ok()
-                || boot_prefs(&buf[KEEP_BOOT..KEEP_BOOT + BOOT_PREFS]).is_some());
-        // Each byte erased or the good copy's: blank, a copy of ours, or one a power cut left half written.
-        let mut ours = true;
-        let mut k = 0;
-        while ours && !keep && k < SECTOR {
-            let part = &buf[k..k + other.len()];
-            ours = part.iter().all(|&b| b == 0xFF)
-                || flash.read(SLOTS[from] + at + k as u32, &mut other) && part.iter().zip(other.iter()).all(|(&b, &o)| b == 0xFF || b == o);
-            k += other.len();
-        }
-        if !(keep || ours) {
+    while at < footprint(size) {
+        if !flash.read(SLOTS[from] + at, buf) || claimable(flash, SLOTS[to] + at, Some(&buf[..]), own) == Claim::Foreign {
             return true;
         }
         at += SECTOR as u32;
     }
     false
+}
+
+/// What a sector is to the picker (store policy rule 3: it never writes into a firmware's data).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Claim {
+    /// Every byte erased.
+    Blank,
+    /// The picker's own: inside what [`owned`] proved for its slot, or each byte erased or `like`'s (the bytes about
+    /// to be written there: a copy a power cut left half written).
+    Ours,
+    /// Anything else: never erased nor programmed.
+    Foreign,
+}
+
+/// THE check before every erase or program of a slot or keep sector (keep, self-update, move, second copy, clean-up of
+/// an older copy, Remove, erase_all, write_keep): the sector at `at`. `own`: [`owned`] of its slot, taken before the
+/// operation wrote anything.
+pub fn claimable(flash: &mut impl Nor, at: u32, like: Option<&[u8]>, own: u32) -> Claim {
+    let mut b = [0u8; 256];
+    let (mut blank, mut same, mut c) = (true, like.is_some(), 0u16);
+    for k in (0..SECTOR).step_by(b.len()) {
+        if !flash.read(at + k as u32, &mut b) {
+            return Claim::Foreign;
+        }
+        blank &= b.iter().all(|&x| x == 0xFF);
+        if let Some(l) = like {
+            same &= b.iter().zip(&l[k..k + b.len()]).all(|(&x, &y)| x == 0xFF || x == y);
+        }
+        if k < SECTOR - 256 || SLOTS.iter().all(|&s| at != s + LEDGER - (SECTOR as u32 - 256)) {
+            c = crc16(c, &b);
+        }
+    }
+    if blank {
+        Claim::Blank
+    } else if same || SLOTS.iter().any(|&s| at >= s && at - s < own) || in_ledger(flash, at, c, &mut b) {
+        Claim::Ours
+    } else {
+        Claim::Foreign
+    }
+}
+
+// ---- the ledger: a keep over our own copy, cut by the power, stays ours ----
+//
+// A keep into a slot holding an older copy of ours erases that copy's head first; cut there, the rest of it no longer
+// checked, so it wasn't provably ours and every later keep refused the slot for good. So before that first erase (and
+// before a retire), the copy's ledger is programmed into its erased tail (no erase: its last sector's last 256 bytes,
+// after its trailer): "SLPL", the CRC16 of each of its sectors 1..=LAST (the last without those 256 bytes), CRC16 of
+// those 56 bytes. A sector whose bytes still give their CRC is ours. Rewriting the last sector, or a whole retire, takes
+// the ledger with it.
+const LAST: u32 = SLOT_SIZE / SECTOR as u32 - 2;
+/// The ledger's place in a slot.
+pub const LEDGER: u32 = (LAST + 1) * SECTOR as u32 - 256;
+
+/// Whether the sector at `at` (its CRC `c`) is one the ledger of its slot vouches for.
+fn in_ledger(flash: &mut impl Nor, at: u32, c: u16, l: &mut [u8; 256]) -> bool {
+    SLOTS.iter().any(|&s| {
+        let k = at.wrapping_sub(s) / SECTOR as u32;
+        (1..=LAST).contains(&k) && at >= s && flash.read(s + LEDGER, l) && l[..4] == *b"SLPL"
+            && u16::from_le_bytes([l[56], l[57]]) == crc16(0, &l[..56])
+            && u16::from_le_bytes([l[2 + 2 * k as usize], l[3 + 2 * k as usize]]) == c
+    })
+}
+
+/// The ledger of the copy at `base` (`own`: what owned() proved), programmed if it reaches the ledger's sector and that
+/// place is erased. A convenience for a cut later: false writes nothing.
+pub fn ledger(flash: &mut impl Nor, base: u32, own: u32, buf: &mut [u8; SECTOR]) -> bool {
+    let mut l = [0xFFu8; 256];
+    l[..4].copy_from_slice(b"SLPL");
+    if own <= LEDGER {
+        return false;
+    }
+    for k in 1..=LAST {
+        let n = if k == LAST { SECTOR - 256 } else { SECTOR };
+        if !flash.read(base + k * SECTOR as u32, buf) || (k == LAST && buf[n..].iter().any(|&x| x != 0xFF)) {
+            return false;
+        }
+        l[2 + 2 * k as usize..4 + 2 * k as usize].copy_from_slice(&crc16(0, &buf[..n]).to_le_bytes());
+    }
+    let c = crc16(0, &l[..56]);
+    l[56..58].copy_from_slice(&c.to_le_bytes());
+    flash.program(base + LEDGER, &l)
+}
+
+/// Whether a copy may start into slot `i`: its first sector (the head's, erased first) blank or ours.
+pub fn takes(flash: &mut impl Nor, i: usize) -> bool {
+    let own = owned(flash, i);
+    claimable(flash, SLOTS[i], None, own) != Claim::Foreign
+}
+
+/// The bytes from slot `i`'s start that are provably the picker's: a copy there that checks in full ([`valid`]: head,
+/// APP1, CRC16 over the whole body) owns its span, and its keep sector too when that holds only our records
+/// ([`keep_ours`]). No such copy: 0 (a head alone, or a head over someone's data, proves nothing).
+pub fn owned(flash: &mut impl Nor, i: usize) -> u32 {
+    let base = SLOTS[i];
+    match stored_size(flash, base) {
+        Some(n) if checks(flash, base) => if keep_ours(flash, base, n) { footprint(n) } else { span(n) },
+        _ => 0,
+    }
 }
 
 /// The copy in `slot` erased (its footprint's sectors that aren't blank, head sector first: cut anywhere, it doesn't
@@ -388,23 +491,36 @@ pub fn evict(flash: &mut impl Nor, slot: usize, good: usize, buf: &mut [u8; SECT
     Ok(())
 }
 
-/// Whether the keep sector beside a copy of `size` at `base` is ours to write: blank, or holding a history or a settings
-/// record (a firmware's saves there are left alone).
+/// Whether the keep sector beside a copy of `size` at `base` is ours: blank, or our records (a history, a settings
+/// record, the one before it, boot settings) where they go, at least one of them whole, and every other byte erased.
+/// A firmware's saves there (or a record half written) are left alone.
 pub fn keep_ours(flash: &mut impl Nor, base: u32, size: u32) -> bool {
     let Some(at) = keep_at(base, size) else { return false };
     let mut b = [0u8; crate::config::SIZE];
-    let mut blank = true;
-    for k in (0..SECTOR as u32).step_by(b.len()) {
-        if !flash.read(at + k, &mut b) {
+    let mut any = false;
+    for k in (0..SECTOR).step_by(b.len()) {
+        if !flash.read(at + k as u32, &mut b) {
             return false;
         }
-        if k == 0 && b[..8] == *crate::history::MAGIC || k as usize == KEEP_SETTINGS && crate::config::parse(&b).is_ok()
-            || k as usize == KEEP_BOOT && boot_prefs(&b[..BOOT_PREFS]).is_some() {
-            return true;
+        for (j, &x) in b.iter().enumerate() {
+            let p = k + j;
+            if x != 0xFF {
+                any = true;
+                if !(p < crate::history::BYTES || (KEEP_SETTINGS..KEEP_BOOT + BOOT_PREFS).contains(&p)) {
+                    return false;
+                }
+            }
         }
-        blank &= b.iter().all(|&x| x == 0xFF);
     }
-    blank
+    if !any {
+        return true;
+    }
+    // At least one record whole (b: the history's place first, then each record's).
+    let mut ok = flash.read(at, &mut b[..crate::history::BYTES]) && crate::history::valid(&b[..crate::history::BYTES]);
+    for r in [KEEP_SETTINGS, KEEP_PREVIOUS] {
+        ok |= flash.read(at + r as u32, &mut b) && crate::config::parse(&b).is_ok();
+    }
+    ok || flash.read(at + KEEP_BOOT as u32, &mut b[..BOOT_PREFS]) && boot_prefs(&b[..BOOT_PREFS]).is_some()
 }
 
 /// Whether `n` bytes from slot `i` are all erased.
@@ -463,15 +579,16 @@ pub fn heal(flash: &mut impl Nor, ranges: &[(u32, u32)], buf: &mut [u8; SECTOR])
     r.unwrap_or(Heal::Failed)
 }
 
-/// Erases every stored copy of the picker, all its sectors (Plan::NoRoom, after the long hold): heads first, so a cut
-/// leaves either a whole copy or none that checks.
+/// Erases every stored copy of the picker (Plan::NoRoom after the no-room screen's PLAY, or Remove): only what
+/// [`owned`] proves is ours (a copy that checks in full, its keep sector if that holds only our records), head sector
+/// first, so a cut leaves either a whole copy or none that checks. A head over someone's data, or a keep sector with
+/// a firmware's saves, is left byte for byte (store policy rule 3).
 pub fn erase_all(flash: &mut impl Nor) -> Result<(), Error> {
-    for &base in &SLOTS {
-        let Some(size) = stored_size(flash, base) else { continue };
-        let n = footprint(size).min(SLOT_SIZE);
+    for i in 0..SLOTS.len() {
+        let n = owned(flash, i);
         let mut at = 0;
         while at < n {
-            if !flash.erase(base + at) {
+            if !flash.erase(SLOTS[i] + at) {
                 return Err(Error::Flash);
             }
             at += SECTOR as u32;
@@ -568,13 +685,18 @@ pub fn retire_other(flash: &mut impl Nor, keep: usize, buf: &mut [u8; SECTOR]) -
     if k.trial || !valid(flash, SLOTS[keep], buf) || (o.generation >= k.generation && !o.failed()) {
         return false;
     }
-    let n = footprint(o.size);
+    // Only what is provably ours: a copy that checks in full (a head over a firmware's data proves nothing: left as it
+    // is), its keep sector only if that holds our records alone.
+    let n = owned(flash, other);
+    if n == 0 {
+        return false;
+    }
+    let _ = ledger(flash, SLOTS[other], n, buf);
     let mut at = 0;
     while at < n {
         if !flash.read(SLOTS[other] + at, buf) {
             return false;
         }
-        // The keep sector only if it's ours (a firmware's saves can't be there: it was the copy's).
         if buf.iter().any(|&b| b != 0xFF) && !flash.erase(SLOTS[other] + at) {
             return false;
         }

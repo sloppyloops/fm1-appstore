@@ -64,6 +64,8 @@ pub enum Fit {
     Installed,
     /// Known not to save on this unit's flash chip: installs and plays, with a warning.
     NotThisChip,
+    /// Needs the room the picker is kept in: installing it removes the store (one screen says so: screens::no_room).
+    NoRoom,
 }
 
 /// A firmware without a picture: a colour of its own, from its name and author (the same every time), green if it's
@@ -72,7 +74,7 @@ fn colour_of(f: Fit, name: &[u8], author: &[u8]) -> u16 {
     match f {
         Fit::Installed => GREEN,
         Fit::NotThisChip => GREY,
-        Fit::Ok => {
+        Fit::Ok | Fit::NoRoom => {
             const C: [u16; 6] =
                 [BLUE, rgb(120, 96, 210), rgb(236, 132, 40), rgb(52, 150, 170), rgb(214, 72, 64), rgb(196, 76, 140)];
             let h = name.iter().chain(author).fold(2166136261u32, |h, &b| (h ^ u32::from(b)).wrapping_mul(16777619));
@@ -190,6 +192,7 @@ fn badge(c: &mut Canvas, x: i32, y: i32, f: Fit) -> i32 {
     match f {
         Fit::Installed => pill(c, x, y, b"On this FM-1", GREEN),
         Fit::NotThisChip => pill(c, x, y, b"Can't save here", ORANGE),
+        Fit::NoRoom => pill(c, x, y, b"Removes the store", ORANGE),
         Fit::Ok => x,
     }
 }
@@ -204,6 +207,11 @@ fn version_size(r: &Rec) -> Line {
 
 /// The bar: what's focused or a note on top, and what each control does, below.
 #[inline(never)]
+/// The full-width bar (bar) for a question's screen: what to do, then the other choice.
+pub fn ask_bar(c: &mut Canvas, top: &[u8], colour: u16, keys: &[u8]) {
+    bar(c, top, colour, keys);
+}
+
 fn bar(c: &mut Canvas, top: &[u8], colour: u16, keys: &[u8]) {
     // The full width for words (the kit's bar gives a third of it to its wordmark): what's focused or a note, then
     // what each control does here.
@@ -418,6 +426,7 @@ fn badge_w(f: Fit) -> i32 {
     match f {
         Fit::Installed => text_w(Face::Small, b"On this FM-1", 8) + 10,
         Fit::NotThisChip => text_w(Face::Small, b"Can't save here", 8) + 10,
+        Fit::NoRoom => text_w(Face::Small, b"Removes the store", 8) + 10,
         Fit::Ok => 0,
     }
 }
@@ -519,6 +528,10 @@ fn list_row(c: &mut Canvas, v: &dyn View, item: &dyn Fn(usize) -> Item, k: usize
                 }
                 Fit::NotThisChip => {
                     d.put(b"  Can't save on this FM-1");
+                    ORANGE
+                }
+                Fit::NoRoom => {
+                    d.put(b"  Removes the store");
                     ORANGE
                 }
                 Fit::Ok => DIM,
@@ -653,6 +666,9 @@ pub fn detail(c: &mut Canvas, r: &Rec, info: Option<&Info>, f: Fit, thumb: Optio
     } else if f == Fit::NotThisChip {
         // The warning, before the hold: it plays, but its settings won't stick on this unit's flash chip.
         (b"It plays, but can't save songs on this FM-1", ORANGE)
+    } else if f == Fit::NoRoom && !dry {
+        // Before the hold: installing it removes the store; after the hold one clear screen says so (confirm_no_room).
+        (b"Installing it removes the store", ORANGE)
     } else if dry {
         (b"", DIM)
     } else {
@@ -806,6 +822,24 @@ pub fn settings(c: &mut Canvas, rows: &[(&[u8], &[u8])], sel: usize, note: &[u8]
         }
     }
     bar(c, note, DIM, b"Turn SELECT: move   PLAY: change   REC: back");
+}
+
+/// A firmware that needs the memory SloppyLoops is kept in (store policy, picker 0.16): one clear screen, what
+/// installing it does and the way back. PLAY installs (the store goes), REC goes back. picker.rs confirm_no_room.
+#[inline(never)]
+pub fn no_room(c: &mut Canvas, name: &[u8]) {
+    message(c, name, b"Installing it removes the store.", b"Back any time: sloppyloops.io/get", ORANGE);
+    bar(c, b"", DIM, b"PLAY: install   REC: back");
+}
+
+/// A clean start (forced by the firmware's manifest, or chosen on its page) about to erase the current firmware's
+/// saved data: said before anything is written (store policy rule 3). PLAY goes on, REC goes back. picker.rs
+/// confirm_clean.
+#[inline(never)]
+pub fn clean_start(c: &mut Canvas, name: &[u8]) {
+    message(c, name, b"Needs a clean start. It erases", b"the current firmware's saved data", ORANGE);
+    c.text(WORK_X + 32, WORK_Y + 60, Face::Small, b"(samples, presets).", DIM, 8);
+    bar(c, b"", DIM, b"PLAY: go on   REC: back");
 }
 
 /// Typing the WiFi password on the piano keys: the network, what's typed so far (or dots, hidden: SELECT turns it),

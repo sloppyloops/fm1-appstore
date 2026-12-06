@@ -1468,6 +1468,16 @@ fn relocate_tests() {
     store_picker(&mut mem, 1, &app);
     let span = relocate::footprint(app.len() as u32);
     let mut buf = [0u8; SEC];
+    // Store policy rule 3: slot A full of someone's bytes (random here) is never a place to move to: no room, and a
+    // move asked anyway writes nothing.
+    let melodee = [(0xCB000u32, 0xE000u32)];
+    let mut f = SimFlash::new(mem.clone());
+    check!(relocate::plan(&mut f, &melodee, &mut buf) == relocate::Plan::NoRoom(1));
+    check!(relocate::relocate(&mut f, 1, 0, &mut buf) == Err(relocate::Error::Foreign) && f.ops == 0 && f.mem == mem);
+    // From here slot A is blank (a unit whose firmware never wrote there).
+    let a0 = relocate::SLOTS[0] as usize;
+    mem[a0..a0 + relocate::SLOT_SIZE as usize].fill(0xFF);
+    base[a0..a0 + relocate::SLOT_SIZE as usize].fill(0xFF);
     let mut f = SimFlash::new(mem.clone());
     check!(relocate::active(&mut f, &mut buf) == Some(1));
     check!(boot_pick(&f.mem).map(|p| p.0) == Some(1));
@@ -1480,7 +1490,6 @@ fn relocate_tests() {
     check!(relocate::SLOTS[0] + relocate::SLOT_SIZE <= relocate::SLOTS[1] && relocate::SLOTS[1] + relocate::SLOT_SIZE == 0xD9000);
     check!(relocate::SLOTS.iter().all(|&s| s + relocate::SLOT_SIZE <= 0xE0000));
     // Plans: out of the way; in it (Melodee's resource region 0xCB000 meets the second slot); in all.
-    let melodee = [(0xCB000u32, 0xE000u32)];
     let everything = [(0x93000u32, 0xE9000 - 0x93000)];
     check!(relocate::plan(&mut f, &[(0x97000, 0x2000)], &mut buf) == relocate::Plan::Stay(1));
     check!(relocate::plan(&mut f, &melodee, &mut buf) == relocate::Plan::Move { from: 1, to: 0 });
@@ -1536,6 +1545,18 @@ fn relocate_tests() {
         check!(f.mem[s..s + n].iter().all(|&b| b == 0xFF));
     }
     check!(outside_same(&f.mem));
+    // ...only what is provably ours: a head over someone's data (Felucca report step 2: a stale SLP2 head, its body
+    // overwritten) and a keep sector with a firmware's saves are left byte for byte.
+    let mut f = SimFlash::new(mem.clone());
+    store_picker(&mut f.mem, 0, &app);
+    let k1 = relocate::keep_at(relocate::SLOTS[1], app.len() as u32).unwrap() as usize;
+    f.mem[k1..k1 + SEC].fill(0x5A);
+    f.mem[a0 + 0x3000..a0 + 0x3100].fill(0x42);
+    let left = f.mem.clone();
+    check!(relocate::erase_all(&mut f).is_ok() && boot_pick(&f.mem).is_none());
+    check!(f.mem[a0..a0 + relocate::SLOT_SIZE as usize] == left[a0..a0 + relocate::SLOT_SIZE as usize]);
+    check!(f.mem[k1..k1 + SEC] == left[k1..k1 + SEC]);
+    check!(f.touched.iter().all(|&t| (relocate::SLOTS[1]..relocate::SLOTS[1] + relocate::span(app.len() as u32)).contains(&t)));
 
     // An install after the move never touches the slot the picker is in: Melodee-like, an app and the resource region
     // over the old slot.
@@ -1656,9 +1677,16 @@ fn keep_tests() {
     // An update: the new picker (108,428 B) into the first slot, then the old copy's keep sector carried
     // over (picker.rs self_install, before the old head goes): the history and the network beside the new copy.
     let new = app_file(108_428, 12);
+    let b0 = relocate::SLOTS[0];
+    // (Into slot A full of someone's bytes: the keep sector there isn't ours, nothing carried, nothing written.)
     let mut g = SimFlash::new(mem.clone());
     store_picker(&mut g.mem, 0, &new);
-    let b0 = relocate::SLOTS[0];
+    let ops = g.ops;
+    check!(!relocate::carry_keep(&mut g, (b1, n_old), (b0, new.len() as u32), &mut buf) && g.ops == ops);
+    let blank_a = |m: &mut Vec<u8>| m[b0 as usize..(b0 + relocate::SLOT_SIZE) as usize].fill(0xFF);
+    let mut g = SimFlash::new(mem.clone());
+    blank_a(&mut g.mem);
+    store_picker(&mut g.mem, 0, &new);
     check!(relocate::carry_keep(&mut g, (b1, n_old), (b0, new.len() as u32), &mut buf));
     check!(retire(&mut g, 1));
     check!(boot_pick(&g.mem) == Some((0, new.clone())));
@@ -1675,8 +1703,9 @@ fn keep_tests() {
     let mut g = SimFlash::new(mem.clone());
     check!(relocate::erase_all(&mut g).is_ok() && boot_pick(&g.mem).is_none());
     check!(g.mem[0xD7000..0xD8000].iter().all(|&b| b == 0xFF));
-    // A move (relocate.rs): its network and history land in the destination's keep sector.
+    // A move (relocate.rs): its network and history land in the destination's keep sector (blank slot A).
     let mut g = SimFlash::new(mem.clone());
+    blank_a(&mut g.mem);
     check!(relocate::relocate(&mut g, 1, 0, &mut buf).is_ok());
     check!(boot_pick(&g.mem) == Some((0, old.clone())));
     check!(relocate::read_keep(&mut g, b0, n_old, &mut buf) == (true, true) && ssid(&buf).as_deref() == Some(&b"studio"[..]));
@@ -1899,6 +1928,13 @@ fn selfinstall_tests() {
     // A copy already there (an update's old one), in the second slot.
     let old = app_file(60_000, 8);
     store_picker(&mut base, 1, &old);
+    // Slot A full of someone's bytes (0x33): refused before anything is written (store policy rule 3).
+    let mut f = SimFlash::new(base.clone());
+    check!(write(&mut f, 0, 1500) == Err(selfinstall::Error::Foreign) && f.ops == 0 && f.mem == base);
+    check!(!relocate::takes(&mut f, 0) && relocate::takes(&mut f, 1));
+    // From here slot A is blank.
+    let a0 = relocate::SLOTS[0] as usize;
+    base[a0..a0 + relocate::SLOT_SIZE as usize].fill(0xFF);
     let mut f = SimFlash::new(base.clone());
     check!(write(&mut f, 0, 1500).is_ok());
     let mut buf = [0u8; SEC];
@@ -1934,6 +1970,146 @@ fn selfinstall_tests() {
         cuts += usize::from(r.is_err());
     }
     println!("selfinstall OK ({cuts} power cuts: the old copy checked through every one)");
+}
+
+/// Store policy rule 3, the Felucca case (observed on a unit): Felucca 1.8.4 keeps projects at
+/// [0x97000, 0x9F000), FM6 presets at 0x9F000, samples USR1-3 at [0xA0000, 0xDC000) (over both slots), preset banks
+/// up to 0xE0000; its catalog footprint says only [0xE0000, 0xE9000). A leftover SLP2 head at 0x9F000 over that data
+/// (report step 2), and a copy whose body Felucca's uploads overwrote (step 4). Every write path of the picker: nothing
+/// outside blank-or-ours is erased or programmed, ever.
+fn felucca_tests() {
+    use install::Nor;
+    let (a0, b0) = (relocate::SLOTS[0], relocate::SLOTS[1]);
+    let fel = [(0xE0000u32, 0x9000u32)];
+    let mut r = Rng(0xFE1);
+    let mut unit = vec![0xFFu8; FLASH];
+    // Felucca's data: projects, presets copy A, three samples (a header each, then the data), preset banks.
+    for (at, n) in [(0x97000usize, 0x8000usize), (0x9F000, 0x1000), (0xA0000, 0x14000), (0xB4000, 0x14000), (0xC8000, 0x14000), (0xDC000, 0x4000)] {
+        unit[at..at + n].iter_mut().for_each(|b| *b = r.next() as u8);
+    }
+    for (k, at) in [0xA0000usize, 0xB4000, 0xC8000].iter().enumerate() {
+        unit[*at..at + 8].copy_from_slice(&[b'U', b'S', b'R', b'1' + k as u8, 0, 0, 1, 0]);
+    }
+    // A copy from an earlier install (108,552 B, report "Versions"), its head left at 0x9F000; its body overwritten.
+    let app = app_file(108_552, 77);
+    let size = app.len() as u32;
+    let mut stale = unit.clone();
+    stale[a0 as usize..a0 as usize + 16].copy_from_slice(&relocate::head(size, 1, 13, true));
+    let mut buf = [0u8; SEC];
+    let same = |f: &SimFlash, before: &[u8]| f.ops == 0 && f.mem == before;
+
+    // The head parses, but the copy doesn't check: not ours, nothing of slot A is.
+    let mut f = SimFlash::new(stale.clone());
+    check!(relocate::stored_size(&mut f, a0) == Some(size) && !relocate::valid(&mut f, a0, &mut buf));
+    check!(relocate::owned(&mut f, 0) == 0 && relocate::owned(&mut f, 1) == 0);
+    check!(relocate::claimable(&mut f, a0, None, 0) == relocate::Claim::Foreign);
+    check!(!relocate::takes(&mut f, 0) && !relocate::takes(&mut f, 1));
+    // Step 1, the first keep (the /get keep, keep before an install, a self-update into another slot): no slot by
+    // flash content, though the footprint says B is free; the Writer refuses both slots before any write.
+    check!(selfinstall::free_slot(&fel, size + 16, None) == Some(1));
+    check!(selfinstall::free_slot_where(&fel, size + 16, None, |i| relocate::takes(&mut f, i)).is_none());
+    let (pkg, image, record) = picker_package(&app);
+    let p = selfinstall::Package::parse(&pkg).unwrap();
+    for slot in [0, 1] {
+        let (mut x, mut y, mut z) = ([0u8; SEC], [0u8; SEC], [0u8; SEC]);
+        check!(selfinstall::Writer::new(&p, slot, &record, &mut f, &mut x, &mut y, &mut z, false).err() == Some(selfinstall::Error::Foreign));
+    }
+    check!(same(&f, &stale));
+    // ...also when the slot's first sector happens to be blank (a sample shorter than its zone): it stops at the first
+    // sector that isn't, and erases again what it wrote into blank flash. Nothing of Felucca's changed.
+    let mut hole = unit.clone();
+    hole[b0 as usize..b0 as usize + SEC].fill(0xFF);
+    hole[b0 as usize + SEC..b0 as usize + 3 * SEC].fill(0xFF);
+    let mut f = SimFlash::new(hole.clone());
+    let (mut x, mut y, mut z) = ([0u8; SEC], [0u8; SEC], [0u8; SEC]);
+    let mut w = selfinstall::Writer::new(&p, 1, &record, &mut f, &mut x, &mut y, &mut z, false).ok().unwrap();
+    let fed = image.chunks(1460).try_for_each(|c| w.feed(&mut f, c));
+    check!(fed == Err(selfinstall::Error::Foreign) && f.mem == hole && relocate::stored_size(&mut f, b0).is_none());
+    check!(f.touched.iter().all(|&t| (b0..b0 + 3 * SEC as u32).contains(&t)));
+
+    // Step 2: our copy in B (written there before this fix), the stale head in A over USR1/USR2. A start (retire the
+    // other copy, heal a second copy), a move, Remove: nothing in A, ever.
+    let mut two = stale.clone();
+    two[b0 as usize..(b0 + relocate::SLOT_SIZE) as usize].fill(0xFF);
+    store_picker(&mut two, 1, &app);
+    let mut f = SimFlash::new(two.clone());
+    check!(relocate::owned(&mut f, 1) == relocate::footprint(size) && relocate::owned(&mut f, 0) == 0);
+    check!(!relocate::retire_other(&mut f, 1, &mut buf));
+    for writes in [&[][..], &fel[..], &[(0x93000u32, 0x56000u32)][..]] {
+        let h = relocate::heal(&mut f, writes, &mut buf);
+        check!(matches!(h, relocate::Heal::Fine | relocate::Heal::AtRisk(1)));
+    }
+    check!(relocate::foreign(&mut f, 1, 0, &mut buf));
+    check!(relocate::evict(&mut f, 0, 1, &mut buf).is_err());
+    check!(relocate::plan(&mut f, &[(0xC0000, 0x1000)], &mut buf) == relocate::Plan::NoRoom(1));
+    check!(relocate::relocate(&mut f, 1, 0, &mut buf) == Err(relocate::Error::Foreign));
+    check!(relocate::copy(&mut f, 1, 0, &mut buf) == Err(relocate::Error::Foreign));
+    check!(same(&f, &two));
+    // The keep sector beside B: blank, so ours to write; a firmware's save there: not.
+    let k = relocate::keep_at(b0, size).unwrap();
+    let mut img = [0xFFu8; SEC];
+    let mut hist = [0u8; history::BYTES];
+    history::push(&[0xFF; history::BYTES], b"felucca", b"1.8.4", &mut hist);
+    img[..history::BYTES].copy_from_slice(&hist);
+    let mut g = SimFlash::new(two.clone());
+    check!(relocate::write_keep(&mut g, b0, size, &img) && g.touched.iter().all(|&t| t / SEC as u32 == k / SEC as u32));
+    let mut saved = two.clone();
+    saved[k as usize..k as usize + SEC].iter_mut().for_each(|b| *b = r.next() as u8);
+    let mut g = SimFlash::new(saved.clone());
+    check!(!relocate::keep_ours(&mut g, b0, size) && !relocate::write_keep(&mut g, b0, size, &img) && same(&g, &saved));
+    // A history magic in place but a firmware's bytes elsewhere in the sector: not ours either.
+    saved[k as usize..k as usize + history::BYTES].copy_from_slice(&hist);
+    let mut g = SimFlash::new(saved.clone());
+    check!(!relocate::keep_ours(&mut g, b0, size) && !relocate::write_keep(&mut g, b0, size, &img) && same(&g, &saved));
+    // Remove / NoRoom (erase_all): B's copy goes (its span, the keep sector with the firmware's save stays); A stays.
+    let mut g = SimFlash::new(saved.clone());
+    check!(relocate::erase_all(&mut g).is_ok() && boot_pick(&g.mem).is_none());
+    check!(g.touched.iter().all(|&t| (b0..b0 + relocate::span(size)).contains(&t)));
+    check!(g.mem[a0 as usize..b0 as usize] == saved[a0 as usize..b0 as usize] && g.mem[k as usize..k as usize + SEC] == saved[k as usize..k as usize + SEC]);
+    // After erase_all nothing more beside where the copy was (the install's history): refused.
+    let mut g = SimFlash::new(two.clone());
+    check!(relocate::erase_all(&mut g).is_ok());
+    let after = g.mem.clone();
+    let ops = g.ops;
+    check!(!relocate::write_keep(&mut g, b0, size, &img) && g.ops == ops && g.mem == after);
+
+    // Step 4: one copy left in A, its head intact, its body overwritten by Felucca's uploads (BAD SLOPPYLOOPS APP);
+    // B holds USR2/USR3. No start-up clean-up, Remove, heal or keep erases anything of A or B.
+    let mut four = unit.clone();
+    four[a0 as usize..a0 as usize + 16].copy_from_slice(&relocate::head(size, 2, 13, true));
+    four[a0 as usize + 16..a0 as usize + SEC].copy_from_slice(&app[..SEC - 16]);
+    let mut f = SimFlash::new(four.clone());
+    check!(!relocate::valid(&mut f, a0, &mut buf) && relocate::active(&mut f, &mut buf).is_none());
+    check!(relocate::erase_all(&mut f).is_ok() && !relocate::retire_other(&mut f, 1, &mut buf) && !relocate::retire_other(&mut f, 0, &mut buf));
+    check!(relocate::heal(&mut f, &fel, &mut buf) == relocate::Heal::NotStored);
+    check!(selfinstall::free_slot_where(&fel, size + 16, None, |i| relocate::takes(&mut f, i)).is_none());
+    check!(same(&f, &four));
+    println!("felucca OK: a stale SLP2 head and a copy with a body overwritten are not ours; the first keep, a \
+              self-update, heal, retire, a move, evict, Remove/erase_all and write_keep never touch Felucca's data");
+}
+
+/// A signed-package body, its slot image and a settings record for selfinstall::Writer, around `app` (an APP1 file).
+fn picker_package(app0: &[u8]) -> (Vec<u8>, Vec<u8>, [u8; config::SIZE]) {
+    let mut app = app0.to_vec();
+    let at = 30_000;
+    app[at..at + 8].copy_from_slice(config::EMPTY);
+    app[at + 8..at + 512].fill(0);
+    let n = app.len();
+    let c = crc16x(&app[..n - 8]);
+    app[n - 4..n - 2].copy_from_slice(&c.to_le_bytes());
+    let mut image = relocate::head(n as u32, 1, 13, true).to_vec();
+    image.extend_from_slice(&app);
+    let mut pkg = b"SLPYPKR1".to_vec();
+    for v in [1u16, 0] {
+        pkg.extend_from_slice(&v.to_le_bytes());
+    }
+    for v in [10u32, image.len() as u32, 16 + at as u32] {
+        pkg.extend_from_slice(&v.to_le_bytes());
+    }
+    pkg.extend_from_slice(&sha256::sha256(&image));
+    let mut record = [0u8; config::SIZE];
+    check!(config::keep_record(&mut record, b"studio", b"secret-pass", b"http://x/cat/index.sig"));
+    (pkg, image, record)
 }
 
 /// The dry run's key script (keyscript.rs): what it does when, on a 1 ms tick.
@@ -2085,7 +2261,7 @@ fn dir_tests() {
     let all: Vec<Vec<u8>> = (0..300).map(|k| {
         let name = format!("{}{} {}", (b'A' + (r.below(26) as u8)) as char, ["rum", "ynth", "elta", "oop"][k % 4], k);
         entry_bytes(&format!("fw-{k}"), &name, &format!("maker{}", k % 13), 1 << (k % 12), if k % 5 == 0 { 0 } else { k as u16 },
-            1_600_000_000 + k as u32 * 86_400, (k % 7) as u8 + 1, if k % 10 == 3 { catalog::FLAG_NOT_UC25HQ80 } else { 0 })
+            1_600_000_000 + k as u32 * 86_400, (k % 7) as u8 + 1, if k % 10 == 3 { catalog::FLAG_NOT_UC25HQ80 } else if k % 10 == 4 { dir::FLAG_NO_PICKER_ROOM } else { 0 })
     }).collect();
     let mut buf = vec![0u8; 40 * 1024];
     let mut d = dir::Dir::new(&mut buf);
@@ -2103,6 +2279,8 @@ fn dir_tests() {
     let rec = d.get(123);
     check!(rec.id == b"fw-123" && rec.page == 2 && rec.slot == 27 && rec.category == (123 % 7) as u8 + 1);
     check!(d.get(13).flags & dir::NOT_THIS_CHIP != 0 && d.get(12).flags & dir::NOT_THIS_CHIP == 0);
+    // A firmware with no picker slot free next to it (index flag bit 2): its record says so, for the list's warning.
+    check!(d.get(14).flags & dir::NO_PICKER_ROOM != 0 && d.get(13).flags & dir::NO_PICKER_ROOM == 0 && d.get(15).flags & dir::NO_PICKER_ROOM == 0);
     // Search: by name (those starting with it first), author, tag; nothing; empty is all.
     let mut out = vec![0u16; dir::MOST];
     let n = d.search(b"elta", &mut out);
@@ -2597,6 +2775,7 @@ fn main() {
     keyscript_tests();
     head_tests();
     selfinstall_tests();
+    felucca_tests();
     key_list_tests();
     dir_tests();
     history_tests();
